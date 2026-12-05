@@ -1,0 +1,215 @@
+:root {
+  /* 60% Pure Apple iOS System Grouped Light Canvas */
+  --bg-canvas: #f2f2f7;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f5f5f7;
+  --bg-surface-hover: #ebebef;
+  --bg-overlay: rgba(0, 0, 0, 0.36);
+
+  /* 30% Crisp Neutral Hairlines & Apple Label Typography */
+  --border-hairline: rgba(0, 0, 0, 0.065);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --text-primary: #000000;
+  --text-secondary: #3c3c43;
+  --text-muted: #8e8e93;
+  --text-inverse: #ffffff;
+
+  /* 10% Pure Monochrome Black Accent */
+  --accent-primary: #000000;
+  --accent-primary-hover: #1c1c1e;
+  --accent-pink: #000000;
+  --accent-cyan: #000000;
+  --accent-gradient: #000000;
+  --accent-gradient-fg: #ffffff;
+  --accent-text-gradient: #000000;
+  --accent-positive-gradient: #000000;
+  --accent-negative-gradient: #000000;
+  --accent-primary-soft: rgba(0, 0, 0, 0.08);
+  --accent-primary-text: #000000;
+  --theme-aura-1: transparent;
+  --theme-aura-2: transparent;
+  --theme-aura-3: transparent;
+  --theme-role-0-fill: #111114;
+  --theme-role-0-fg: #ffffff;
+  --theme-role-0-text: #111114;
+  --theme-role-0-soft: rgba(17, 17, 20, 0.08);
+  --theme-role-1-fill: #27272a;
+  --theme-role-1-fg: #ffffff;
+  --theme-role-1-text: #18181b;
+  --theme-role-1-soft: rgba(17, 17, 20, 0.08);
+  --theme-role-2-fill: #18181b;
+  --theme-role-2-fg: #ffffff;
+  --theme-role-2-text: #111114;
+  --theme-role-2-soft: rgba(17, 17, 20, 0.08);
+  --theme-name-color: #111114;
+  --theme-quote-bg: rgba(17, 17, 20, 0.94);
+  --theme-quote-border: rgba(17, 17, 20, 0.14);
+  --theme-quote-text: #ffffff;
+
+  /* 4-State Refined iOS Status Colors */
+  --status-success: #34c086;
+  --status-success-soft: #d8f5e7;
+  --status-warning: #f5a64b;
+  --status-warning-soft: #ffebd2;
+  --status-danger: #f26d7d;
+  --status-danger-soft: #ffe2e6;
+  --status-rest: #a78bfa;
+  --status-rest-soft: #ede4ff;
+
+  /* Curated 8-Color Spring Palette Swatches */
+  --pastel-lavender-bg: #ece3fb;
+  --pastel-lavender-fg: #593d94;
+  --pastel-lavender-border: rgba(209, 191, 243, 0.55);
+
+  --pastel-mistyBlue-bg: #b4e3e9;
+  --pastel-mistyBlue-fg: #0a6f91;
+  --pastel-mistyBlue-border: rgba(118, 221, 255, 0.45);
+
+  --pastel-sage-bg: #eeff7c;
+  --pastel-sage-fg: #526800;
+  --pastel-sage-border: rgba(188, 223, 69, 0.48);
+
+  --pastel-amber-bg: #ffe0cc;
+  --pastel-amber-fg: #c25000;
+  --pastel-amber-border: rgba(248, 108, 13, 0.30);
+
+  --pastel-honey-bg: #fffccb;
+  --pastel-honey-fg: #7a7100;
+  --pastel-honey-border: rgba(255, 246, 83, 0.50);
+
+  --pastel-peach-bg: #ffe7df;
+  --pastel-peach-fg: #b24b30;
+  --pastel-peach-border: rgba(255, 180, 160, 0.50);
+
+  --pastel-coral-bg: #ffdae1;
+  --pastel-coral-fg: #c73940;
+  --pastel-coral-border: rgba(250, 117, 122, 0.36);
+
+  --pastel-rose-bg: #f3f5b8;
+  --pastel-rose-fg: #6f7000;
+  --pastel-rose-border: rgba(180, 182, 0, 0.36);
+
+  /* Apple iOS Radii & Subtle Flat Elevation */
+  --radius-sm: 0.75rem;
+  --radius-md: 1.125rem;
+  --radius-lg: 1.5rem;
+  --radius-xl: 2rem;
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.03), 0 8px 24px -14px rgba(0, 0, 0, 0.08);
+  --shadow-subtle-card: none;
+  --shadow-pill: 0 6px 20px -6px rgba(0, 0, 0, 0.10);
+  --shadow-elevated: 0 12px 32px -10px rgba(0, 0, 0, 0.14);
+  --glass-bg: #ffffff;
+  --glass-bg-elevated: rgba(255, 255, 255, 0.78);
+  --glass-bg-subtle: #f5f5f7;
+  --glass-sticky: rgba(255, 255, 255, 0.98);
+  --glass-border: rgba(0, 0, 0, 0.07);
+  --input-bg: #ffffff;
+  --input-border: rgba(0, 0, 0, 0.10);
+  --segment-track-bg: rgba(118, 118, 128, 0.12);
+  --glass-specular: none;
+  --ease-calm: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --font-display: 'Thmanyah Serif Display', 'Thmanyah Sans', 'Tajawal', system-ui, -apple-system, sans-serif;
+  --font-body: 'Thmanyah Sans', 'IBM Plex Sans Arabic', 'Tajawal', system-ui, -apple-system, sans-serif;
+}
+
+.dark {
+  --bg-canvas: #000000;
+  --bg-surface: #141416;
+  --bg-surface-subtle: #1c1c1e;
+  --bg-surface-hover: #2c2c2e;
+  --bg-overlay: rgba(0, 0, 0, 0.72);
+
+  --border-hairline: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --text-primary: #ffffff;
+  --text-secondary: #c7c7cc;
+  --text-muted: #8e8e93;
+  --text-inverse: #000000;
+
+  --accent-primary: #ffffff;
+  --accent-primary-hover: #ebebf0;
+  --accent-pink: #ffffff;
+  --accent-cyan: #ffffff;
+  --accent-gradient: #ffffff;
+  --accent-gradient-fg: #000000;
+  --accent-text-gradient: #ffffff;
+  --accent-positive-gradient: #ffffff;
+  --accent-negative-gradient: #ffffff;
+  --accent-primary-soft: rgba(255, 255, 255, 0.14);
+  --accent-primary-text: #ffffff;
+  --theme-aura-1: transparent;
+  --theme-aura-2: transparent;
+  --theme-aura-3: transparent;
+  --theme-role-0-fill: #f5f5f7;
+  --theme-role-0-fg: #0b0b0e;
+  --theme-role-0-text: #f5f5f7;
+  --theme-role-0-soft: rgba(245, 245, 247, 0.14);
+  --theme-role-1-fill: #e5e5ea;
+  --theme-role-1-fg: #0b0b0e;
+  --theme-role-1-text: #f5f5f7;
+  --theme-role-1-soft: rgba(245, 245, 247, 0.14);
+  --theme-role-2-fill: #f2f2f7;
+  --theme-role-2-fg: #0b0b0e;
+  --theme-role-2-text: #f5f5f7;
+  --theme-role-2-soft: rgba(245, 245, 247, 0.14);
+  --theme-name-color: #f5f5f7;
+  --theme-quote-bg: rgba(245, 245, 247, 0.92);
+  --theme-quote-border: rgba(245, 245, 247, 0.16);
+  --theme-quote-text: #111114;
+
+  --status-success: #34d399;
+  --status-success-soft: rgba(52, 211, 153, 0.18);
+  --status-warning: #fbbf6a;
+  --status-warning-soft: rgba(245, 166, 75, 0.18);
+  --status-danger: #fda4af;
+  --status-danger-soft: rgba(242, 109, 125, 0.20);
+  --status-rest: #ddd6fe;
+  --status-rest-soft: rgba(167, 139, 250, 0.20);
+
+  --pastel-lavender-bg: #d1bff3;
+  --pastel-lavender-fg: #3d286b;
+  --pastel-lavender-border: rgba(209, 191, 243, 0.48);
+
+  --pastel-mistyBlue-bg: #b4e3e9;
+  --pastel-mistyBlue-fg: #064b63;
+  --pastel-mistyBlue-border: rgba(118, 221, 255, 0.48);
+
+  --pastel-sage-bg: #eeff7c;
+  --pastel-sage-fg: #3c4d00;
+  --pastel-sage-border: rgba(188, 223, 69, 0.48);
+
+  --pastel-amber-bg: #ffb4a0;
+  --pastel-amber-fg: #5e2311;
+  --pastel-amber-border: rgba(248, 108, 13, 0.45);
+
+  --pastel-honey-bg: #fffccb;
+  --pastel-honey-fg: #665d00;
+  --pastel-honey-border: rgba(255, 246, 83, 0.50);
+
+  --pastel-peach-bg: #ffb4a0;
+  --pastel-peach-fg: #5b2214;
+  --pastel-peach-border: rgba(255, 180, 160, 0.48);
+
+  --pastel-coral-bg: #ffdae1;
+  --pastel-coral-fg: #9c2730;
+  --pastel-coral-border: rgba(250, 117, 122, 0.48);
+
+  --pastel-rose-bg: #f3f5b8;
+  --pastel-rose-fg: #5e5f00;
+  --pastel-rose-border: rgba(180, 182, 0, 0.48);
+
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.45), 0 12px 28px -16px rgba(0, 0, 0, 0.72);
+  --shadow-subtle-card: none;
+  --shadow-pill: 0 10px 26px -6px rgba(0, 0, 0, 0.65);
+  --shadow-elevated: 0 16px 40px -10px rgba(0, 0, 0, 0.80);
+  --glass-bg: #141416;
+  --glass-bg-elevated: rgba(28, 28, 30, 0.78);
+  --glass-bg-subtle: #1c1c1e;
+  --glass-sticky: rgba(20, 20, 22, 0.98);
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --input-bg: #1c1c1e;
+  --input-border: rgba(255, 255, 255, 0.12);
+  --segment-track-bg: rgba(118, 118, 128, 0.24);
+  --glass-specular: none;
+}

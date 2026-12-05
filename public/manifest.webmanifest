@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "MINDRA — مساحتك اليومية الهادئة",
+  "short_name": "MINDRA",
+  "description": "تطبيق شخصي لتنظيم الحياة اليومية وبناء العادات والتخطيط الشهري واليوميات.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "dir": "rtl",
+  "lang": "ar",
+  "theme_color": "#f7f8fa",
+  "background_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

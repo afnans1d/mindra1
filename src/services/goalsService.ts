@@ -1,0 +1,115 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Timestamp,
+} from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { handleFirestoreError, OperationType } from '../lib/firestoreError';
+import type { MonthlyGoal } from '../types/goals';
+
+function tsToIso(value: unknown): string | undefined {
+  if (value && typeof (value as Timestamp).toDate === 'function') {
+    return (value as Timestamp).toDate().toISOString();
+  }
+  return undefined;
+}
+
+export async function fetchAllMonthlyGoals(uid: string): Promise<MonthlyGoal[]> {
+  if (!db) return [];
+  const path = `users/${uid}/monthlyGoals`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'monthlyGoals'), where('userId', '==', uid))
+    );
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        userId: String(data.userId || uid),
+        title: String(data.title || ''),
+        monthKey: String(data.monthKey || ''),
+        completed: Boolean(data.completed),
+        createdAt: tsToIso(data.createdAt),
+        updatedAt: tsToIso(data.updatedAt),
+      };
+    });
+    return items.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createMonthlyGoal(
+  uid: string,
+  monthKey: string,
+  title: string
+): Promise<MonthlyGoal> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const colRef = collection(db, 'users', uid, 'monthlyGoals');
+  const newRef = doc(colRef);
+  const path = `users/${uid}/monthlyGoals/${newRef.id}`;
+  const cleanTitle = title.trim().slice(0, 160);
+
+  try {
+    await setDoc(newRef, {
+      userId: uid,
+      title: cleanTitle,
+      monthKey,
+      completed: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  const now = new Date().toISOString();
+  return {
+    id: newRef.id,
+    userId: uid,
+    title: cleanTitle,
+    monthKey,
+    completed: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function updateMonthlyGoal(
+  uid: string,
+  goalId: string,
+  updates: { title?: string; completed?: boolean }
+): Promise<void> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const path = `users/${uid}/monthlyGoals/${goalId}`;
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (typeof updates.title === 'string') {
+    payload.title = updates.title.trim().slice(0, 160);
+  }
+  if (typeof updates.completed === 'boolean') {
+    payload.completed = updates.completed;
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid, 'monthlyGoals', goalId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMonthlyGoal(uid: string, goalId: string): Promise<void> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const path = `users/${uid}/monthlyGoals/${goalId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'monthlyGoals', goalId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
