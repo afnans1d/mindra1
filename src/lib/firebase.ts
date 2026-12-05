@@ -7,8 +7,6 @@ import {
   getFirestore,
   type Firestore,
 } from 'firebase/firestore';
-import fileConfigRaw from '../../firebase-applet-config.json';
-
 interface FirebaseAppletConfigFile {
   apiKey?: string;
   authDomain?: string;
@@ -16,10 +14,15 @@ interface FirebaseAppletConfigFile {
   storageBucket?: string;
   messagingSenderId?: string;
   appId?: string;
+  measurementId?: string;
   firestoreDatabaseId?: string;
 }
 
-const fileConfig: FirebaseAppletConfigFile = fileConfigRaw ?? {};
+const configModules = import.meta.glob('../../firebase-applet-config.json', {
+  eager: true,
+  import: 'default',
+}) as Record<string, FirebaseAppletConfigFile>;
+const fileConfig: FirebaseAppletConfigFile = Object.values(configModules)[0] ?? {};
 
 const rawDatabaseId =
   fileConfig.firestoreDatabaseId || import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '';
@@ -27,6 +30,9 @@ const normalizedDatabaseId =
   rawDatabaseId && rawDatabaseId !== 'default' && rawDatabaseId !== '(default)'
     ? rawDatabaseId
     : '';
+
+const measurementId =
+  fileConfig.measurementId || import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || '';
 
 const firebaseConfig = {
   apiKey: fileConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
@@ -36,6 +42,7 @@ const firebaseConfig = {
   messagingSenderId:
     fileConfig.messagingSenderId || import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
   appId: fileConfig.appId || import.meta.env.VITE_FIREBASE_APP_ID || '',
+  ...(measurementId ? { measurementId } : {}),
   firestoreDatabaseId: normalizedDatabaseId,
 };
 

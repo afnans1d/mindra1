@@ -2041,7 +2041,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
               <div
                 role="tablist"
                 aria-label={t('حالة اليوم', 'Daily check-in')}
-                className="ios-segment-track relative grid grid-cols-3 items-center h-10 rounded-full p-[3px]"
+                className="relative grid grid-cols-3 items-center h-10 rounded-full p-[3px] bg-[#767680]/[0.15] dark:bg-white/[0.12]"
               >
                 {(
                   [
@@ -2076,9 +2076,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                       role="tab"
                       aria-selected={isActive}
                       onClick={() => setActiveWellbeingTab(tab.key)}
-                      className={`relative z-10 flex h-full w-full items-center justify-center rounded-full px-2 text-[13px] leading-none whitespace-nowrap transition-colors duration-150 ${
+                      className={`relative flex h-full w-full items-center justify-center rounded-full px-2 text-[13px] leading-none whitespace-nowrap transition-colors duration-150 ${
                         isActive
-                          ? 'font-bold text-[var(--text-primary)]'
+                          ? 'font-bold text-black'
                           : 'font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
@@ -2092,10 +2092,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                             mass: 0.78,
                           }}
                           aria-hidden="true"
-                          className="ios-segment-active absolute inset-0 rounded-full -z-10"
+                          className="absolute inset-0 z-0 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.10),0_0.5px_1.5px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
                         />
                       )}
-                      <span className="inline-flex items-center justify-center gap-1.5">
+                      <span className="relative z-10 inline-flex items-center justify-center gap-1.5">
                         {tab.dotHex && (
                           <span
                             className="h-1.5 w-1.5 rounded-full shrink-0 transition-transform"
@@ -2108,7 +2108,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                       {showDivider && (
                         <span
                           aria-hidden="true"
-                          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 h-3.5 w-px bg-[var(--border-strong)] opacity-55 ${
+                          className={`pointer-events-none absolute z-10 top-1/2 -translate-y-1/2 h-3.5 w-px bg-[var(--border-strong)] opacity-55 ${
                             isRtl ? 'left-0' : 'right-0'
                           }`}
                         />
