@@ -1,0 +1,217 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Timestamp,
+} from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { handleFirestoreError, OperationType } from '../lib/firestoreError';
+import type {
+  DailyMetric,
+  EnergyLevel,
+  GratitudeItem,
+  JournalNote,
+  MomentItem,
+  MoodType,
+  StressLevel,
+} from '../types/journal';
+
+function tsToIso(value: unknown): string | undefined {
+  if (value && typeof (value as Timestamp).toDate === 'function') {
+    return (value as Timestamp).toDate().toISOString();
+  }
+  return undefined;
+}
+
+export async function fetchNotes(uid: string): Promise<JournalNote[]> {
+  if (!db) return [];
+  const path = `users/${uid}/notes`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'notes'), where('userId', '==', uid))
+    );
+    const items: JournalNote[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        userId: String(data.userId || uid),
+        title: String(data.title || ''),
+        content: String(data.content || ''),
+        dateKey: String(data.dateKey || ''),
+        createdAt: tsToIso(data.createdAt),
+        updatedAt: tsToIso(data.updatedAt),
+      };
+    });
+    return items.sort((a, b) => {
+      if (a.dateKey !== b.dateKey) return a.dateKey > b.dateKey ? -1 : 1;
+      return (b.updatedAt || '') > (a.updatedAt || '') ? 1 : -1;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createNote(
+  uid: string,
+  payload: { title: string; content: string; dateKey: string }
+): Promise<JournalNote> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const colRef = collection(db, 'users', uid, 'notes');
+  const newRef = doc(colRef);
+  const path = `users/${uid}/notes/${newRef.id}`;
+  const cleanTitle = payload.title.trim().slice(0, 140);
+  const cleanContent = payload.content.trim().slice(0, 8000);
+
+  try {
+    await setDoc(newRef, {
+      userId: uid,
+      title: cleanTitle,
+      content: cleanContent,
+      dateKey: payload.dateKey,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  const now = new Date().toISOString();
+  return {
+    id: newRef.id,
+    userId: uid,
+    title: cleanTitle,
+    content: cleanContent,
+    dateKey: payload.dateKey,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function updateNote(
+  uid: string,
+  noteId: string,
+  payload: { title: string; content: string; dateKey: string }
+): Promise<void> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const path = `users/${uid}/notes/${noteId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'notes', noteId), {
+      title: payload.title.trim().slice(0, 140),
+      content: payload.content.trim().slice(0, 8000),
+      dateKey: payload.dateKey,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteNote(uid: string, noteId: string): Promise<void> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const path = `users/${uid}/notes/${noteId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'notes', noteId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchDailyMetrics(uid: string): Promise<DailyMetric[]> {
+  if (!db) return [];
+  const path = `users/${uid}/dailyMetrics`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'dailyMetrics'), where('userId', '==', uid))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        userId: String(data.userId || uid),
+        dateKey: String(data.dateKey || d.id),
+        mood: (data.mood as MoodType) || '',
+        energyLevel: (data.energyLevel as EnergyLevel) || '',
+        stressLevel: (data.stressLevel as StressLevel) || '',
+        gratitudeItems: Array.isArray(data.gratitudeItems)
+          ? (data.gratitudeItems as GratitudeItem[])
+          : [],
+        moments: Array.isArray(data.moments) ? (data.moments as MomentItem[]) : [],
+        createdAt: tsToIso(data.createdAt),
+        updatedAt: tsToIso(data.updatedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveDailyMetric(
+  uid: string,
+  dateKey: string,
+  data: {
+    mood: MoodType;
+    energyLevel?: EnergyLevel;
+    stressLevel?: StressLevel;
+    gratitudeItems: GratitudeItem[];
+    moments: MomentItem[];
+  },
+  alreadyExists: boolean
+): Promise<DailyMetric> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const path = `users/${uid}/dailyMetrics/${dateKey}`;
+  const ref = doc(db, 'users', uid, 'dailyMetrics', dateKey);
+
+  const cleanGratitude = data.gratitudeItems.slice(0, 30);
+  const cleanMoments = data.moments.slice(0, 30);
+  const energyLevel: EnergyLevel = data.energyLevel ?? '';
+  const stressLevel: StressLevel = data.stressLevel ?? '';
+
+  try {
+    if (alreadyExists) {
+      await updateDoc(ref, {
+        mood: data.mood,
+        energyLevel,
+        stressLevel,
+        gratitudeItems: cleanGratitude,
+        moments: cleanMoments,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        userId: uid,
+        dateKey,
+        mood: data.mood,
+        energyLevel,
+        stressLevel,
+        gratitudeItems: cleanGratitude,
+        moments: cleanMoments,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      alreadyExists ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+
+  return {
+    id: dateKey,
+    userId: uid,
+    dateKey,
+    mood: data.mood,
+    energyLevel,
+    stressLevel,
+    gratitudeItems: cleanGratitude,
+    moments: cleanMoments,
+    updatedAt: new Date().toISOString(),
+  };
+}

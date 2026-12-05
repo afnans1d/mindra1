@@ -1,0 +1,314 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account profile and personal preferences isolated per UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "preferences": {
+          "type": "object",
+          "properties": {
+            "theme": {
+              "type": "string",
+              "enum": ["light", "dark"]
+            },
+            "locale": {
+              "type": "string",
+              "enum": ["ar", "en"]
+            },
+            "weekStartsOn": {
+              "type": "integer"
+            },
+            "colorTheme": {
+              "type": "string",
+              "enum": [
+                "sky_mist",
+                "dawn_rose",
+                "twilight_lavender",
+                "sunset_amber",
+                "meadow_dew",
+                "sunlit_citrus",
+                "velvet_nectar"
+              ]
+            }
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "preferences", "createdAt", "updatedAt"]
+    },
+    "Habit": {
+      "title": "Habit",
+      "description": "A positive or negative daily/scheduled habit tracked by the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "type": {
+          "type": "string",
+          "enum": ["positive", "negative"]
+        },
+        "color": {
+          "type": "string",
+          "enum": ["lavender", "mistyBlue", "sage", "amber", "honey", "peach", "coral", "rose"]
+        },
+        "frequencyType": {
+          "type": "string",
+          "enum": ["daily", "specific_days", "weekly_target"]
+        },
+        "targetDays": {
+          "type": "array"
+        },
+        "weeklyTarget": {
+          "type": "integer"
+        },
+        "isMain": {
+          "type": "boolean"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "description",
+        "type",
+        "color",
+        "frequencyType",
+        "targetDays",
+        "weeklyTarget",
+        "isMain",
+        "archived",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HabitEntry": {
+      "title": "HabitEntry",
+      "description": "Single completion record for a habit on a specific local YYYY-MM-DD dateKey.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "habitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["done", "half", "missed", "skipped"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "habitId", "dateKey", "status", "createdAt", "updatedAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "Personal journal note linked to a local dateKey.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "dateKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "title", "content", "dateKey", "createdAt", "updatedAt"]
+    },
+    "DailyMetric": {
+      "title": "DailyMetric",
+      "description": "Daily mood, energy, stress, gratitude items, and short moments/ideas keyed by YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["", "calm", "grateful", "optimistic", "tired", "fluctuating"]
+        },
+        "energyLevel": {
+          "type": "string",
+          "enum": ["", "high", "medium", "low"]
+        },
+        "stressLevel": {
+          "type": "string",
+          "enum": ["", "high", "medium", "low"]
+        },
+        "gratitudeItems": {
+          "type": "array"
+        },
+        "moments": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "dateKey", "mood", "gratitudeItems", "moments", "createdAt", "updatedAt"]
+    },
+    "MonthlyGoal": {
+      "title": "MonthlyGoal",
+      "description": "Monthly goal scoped strictly to a YYYY-MM monthKey.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "monthKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "title", "monthKey", "completed", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences document owned strictly by {userId}."
+    },
+    "/users/{userId}/habits/{habitId}": {
+      "schema": { "$ref": "#/entities/Habit" },
+      "description": "User-owned habits collection."
+    },
+    "/users/{userId}/habitEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/HabitEntry" },
+      "description": "User-owned habit completion entries keyed deterministically as {habitId}_{dateKey}."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "User-owned journal notes."
+    },
+    "/users/{userId}/dailyMetrics/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyMetric" },
+      "description": "User-owned daily mood, gratitude items, and moments keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/monthlyGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/MonthlyGoal" },
+      "description": "User-owned monthly goals scoped to YYYY-MM."
+    }
+  }
+}

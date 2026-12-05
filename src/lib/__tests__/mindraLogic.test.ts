@@ -1,0 +1,398 @@
+import { describe, expect, it } from 'vitest';
+import {
+  getDaysInMonth,
+  getMonthCalendarCells,
+  getWeekDateKeys,
+  shiftMonthKey,
+  toLocalDateKey,
+} from '../dateUtils';
+import {
+  buildEntryMap,
+  calculateHabitAdherence,
+  calculateHabitStreak,
+  calculateMonthlyGoalsSummary,
+  isHabitDueOnDate,
+} from '../habitSchedule';
+import {
+  createInitialSyncStatus,
+  enqueueMutation,
+  getPendingMutations,
+  removeMutation,
+} from '../sync/syncEngine';
+import { clearUserLocalStore, readUserStore, setActiveStorageUid, writeUserStore } from '../sync/offlineStore';
+import type { MonthlyGoal } from '../../types/goals';
+import type { Habit, HabitEntry } from '../../types/habit';
+
+function makeHabit(overrides: Partial<Habit> = {}): Habit {
+  return {
+    id: 'h1',
+    userId: 'u1',
+    title: 'قراءة',
+    description: '',
+    type: 'positive',
+    color: 'lavender',
+    frequencyType: 'daily',
+    targetDays: [],
+    weeklyTarget: 3,
+    isMain: false,
+    archived: false,
+    sortOrder: 0,
+    createdAtKey: '2026-11-01',
+    ...overrides,
+  };
+}
+
+describe('dateUtils & months', () => {
+  it('handles months with 28, 29 (leap), 30, and 31 days', () => {
+    expect(getDaysInMonth('2025-02')).toBe(28);
+    expect(getDaysInMonth('2024-02')).toBe(29);
+    expect(getDaysInMonth('2026-11')).toBe(30);
+    expect(getDaysInMonth('2026-12')).toBe(31);
+  });
+
+  it('shifts months across year boundaries accurately', () => {
+    expect(shiftMonthKey('2026-12', 1)).toBe('2027-01');
+    expect(shiftMonthKey('2026-01', -1)).toBe('2025-12');
+  });
+
+  it('aligns calendar grids and weeks with weekStartsOn', () => {
+    const weekSat = getWeekDateKeys('2026-11-30', 6); // 2026-11-30 is Monday
+    expect(weekSat).toHaveLength(7);
+    expect(weekSat[0]).toBe('2026-11-28'); // Saturday
+    expect(weekSat[6]).toBe('2026-12-04'); // Friday
+
+    const cells = getMonthCalendarCells('2026-11', 6);
+    expect(cells.length % 7).toBe(0);
+    expect(cells.filter(Boolean)).toHaveLength(30);
+  });
+
+  it('formats local dateKey without UTC shift', () => {
+    const lateNight = new Date(2026, 10, 30, 23, 55, 0); // Nov 30, 23:55 local
+    expect(toLocalDateKey(lateNight)).toBe('2026-11-30');
+  });
+});
+
+describe('habitSchedule & adherence', () => {
+  it('identifies scheduled days and excludes non-target days from failures', () => {
+    // 2026-11-30 is Monday (1), 2026-12-01 is Tuesday (2)
+    const habit = makeHabit({
+      frequencyType: 'specific_days',
+      targetDays: [1, 3], // Monday & Wednesday
+      createdAtKey: '2026-11-28',
+    });
+
+    expect(isHabitDueOnDate(habit, '2026-11-30')).toBe(true); // Monday
+    expect(isHabitDueOnDate(habit, '2026-12-01')).toBe(false); // Tuesday
+
+    const entries: HabitEntry[] = [
+      { id: 'h1_2026-11-30', userId: 'u1', habitId: 'h1', dateKey: '2026-11-30', status: 'done' },
+    ];
+    // Range 2026-11-28..2026-12-05 with today=2026-12-01: only Mon 11-30 was scheduled!
+    const res = calculateHabitAdherence(habit, entries, '2026-11-28', '2026-12-05', '2026-12-01');
+    expect(res.dueDays).toBe(1);
+    expect(res.completedDays).toBe(1);
+    expect(res.missedDays).toBe(0);
+    expect(res.adherenceRate).toBe(100);
+  });
+
+  it('deduplicates entries for the same habit and day', () => {
+    const habit = makeHabit({ createdAtKey: '2026-11-28' });
+    const entries: HabitEntry[] = [
+      { id: 'h1_2026-11-29', userId: 'u1', habitId: 'h1', dateKey: '2026-11-29', status: 'done' },
+      { id: 'h1_2026-11-29', userId: 'u1', habitId: 'h1', dateKey: '2026-11-29', status: 'done' },
+    ];
+    const map = buildEntryMap(entries);
+    expect(map.size).toBe(1);
+
+    const res = calculateHabitAdherence(habit, entries, '2026-11-28', '2026-11-30', '2026-11-30');
+    expect(res.dueDays).toBe(3);
+    expect(res.completedDays).toBe(1);
+    expect(res.adherenceRate).toBe(33);
+  });
+
+  it('calculates current and best streak without breaking on unscheduled days or in-progress today', () => {
+    const habit = makeHabit({
+      frequencyType: 'specific_days',
+      targetDays: [6, 1], // Sat & Mon
+      createdAtKey: '2026-11-21',
+    });
+    const entries: HabitEntry[] = [
+      { id: 'h1_2026-11-21', userId: 'u1', habitId: 'h1', dateKey: '2026-11-21', status: 'done' }, // Sat
+      { id: 'h1_2026-11-23', userId: 'u1', habitId: 'h1', dateKey: '2026-11-23', status: 'done' }, // Mon
+      { id: 'h1_2026-11-28', userId: 'u1', habitId: 'h1', dateKey: '2026-11-28', status: 'done' }, // Sat
+    ];
+    // Today is Mon 2026-11-30 (not yet marked done) -> streak from 21, 23, 28 is still 3!
+    const streak = calculateHabitStreak(habit, entries, '2026-11-30');
+    expect(streak.currentStreak).toBe(3);
+    expect(streak.bestStreak).toBe(3);
+  });
+
+  it('evaluates weekly_target habits fairly', () => {
+    const habit = makeHabit({
+      frequencyType: 'weekly_target',
+      weeklyTarget: 3,
+      createdAtKey: '2026-11-28', // Sat
+    });
+    const entries: HabitEntry[] = [
+      { id: 'h1_2026-11-28', userId: 'u1', habitId: 'h1', dateKey: '2026-11-28', status: 'done' },
+      { id: 'h1_2026-11-29', userId: 'u1', habitId: 'h1', dateKey: '2026-11-29', status: 'done' },
+      { id: 'h1_2026-11-30', userId: 'u1', habitId: 'h1', dateKey: '2026-11-30', status: 'done' },
+    ];
+    const res = calculateHabitAdherence(habit, entries, '2026-11-28', '2026-11-30', '2026-11-30', 6);
+    expect(res.adherenceRate).toBe(100);
+  });
+
+  it('supports 4-state entries (done, half, missed, skipped) in adherence and streaks', () => {
+    const habit = makeHabit({ createdAtKey: '2026-11-26' });
+    const entries: HabitEntry[] = [
+      { id: 'h1_2026-11-26', userId: 'u1', habitId: 'h1', dateKey: '2026-11-26', status: 'done' },
+      { id: 'h1_2026-11-27', userId: 'u1', habitId: 'h1', dateKey: '2026-11-27', status: 'half' },
+      { id: 'h1_2026-11-28', userId: 'u1', habitId: 'h1', dateKey: '2026-11-28', status: 'skipped' },
+      { id: 'h1_2026-11-29', userId: 'u1', habitId: 'h1', dateKey: '2026-11-29', status: 'done' },
+      { id: 'h1_2026-11-30', userId: 'u1', habitId: 'h1', dateKey: '2026-11-30', status: 'missed' },
+    ];
+    // 5 days total, 1 skipped => 4 dueDays; 1 + 0.5 + 1 + 0 = 2.5 => 63%
+    const res = calculateHabitAdherence(habit, entries, '2026-11-26', '2026-11-30', '2026-11-30');
+    expect(res.dueDays).toBe(4);
+    expect(res.skippedDays).toBe(1);
+    expect(res.completedDays).toBe(2.5);
+    expect(res.adherenceRate).toBe(63);
+
+    // On 2026-11-29 (before missed on 30), half & skipped preserve streak of 2 done days
+    const streakBeforeMiss = calculateHabitStreak(habit, entries.slice(0, 4), '2026-11-29');
+    expect(streakBeforeMiss.currentStreak).toBe(2);
+
+    // Explicit missed on today=2026-11-30 (or yesterday) resets streak when not skipped
+    const streakOnMiss = calculateHabitStreak(habit, entries, '2026-11-30');
+    expect(streakOnMiss.bestStreak).toBe(2);
+  });
+
+  it('counts entries logged on Day 2, Day 3, etc. ahead of todayKey in adherence, streak, and stats without penalizing unlogged future days', async () => {
+    const { computeStatsReport } = await import('../../services/statsService');
+    const habit = makeHabit({ createdAtKey: '2026-12-01' });
+    const entries: HabitEntry[] = [
+      { id: 'h1_2026-12-01', userId: 'u1', habitId: 'h1', dateKey: '2026-12-01', status: 'done' },
+      { id: 'h1_2026-12-02', userId: 'u1', habitId: 'h1', dateKey: '2026-12-02', status: 'done' },
+      { id: 'h1_2026-12-03', userId: 'u1', habitId: 'h1', dateKey: '2026-12-03', status: 'done' },
+    ];
+
+    const adherence = calculateHabitAdherence(habit, entries, '2026-12-01', '2026-12-31', '2026-12-01');
+    expect(adherence.dueDays).toBe(3);
+    expect(adherence.completedDays).toBe(3);
+    expect(adherence.adherenceRate).toBe(100);
+
+    const streak = calculateHabitStreak(habit, entries, '2026-12-01');
+    expect(streak.currentStreak).toBe(3);
+    expect(streak.bestStreak).toBe(3);
+
+    const report = computeStatsReport({
+      period: 'month',
+      habits: [habit],
+      entries,
+      notes: [],
+      dailyMetrics: [],
+      monthlyGoals: [],
+      weekStartsOn: 6,
+      todayKey: '2026-12-01',
+    });
+    expect(report.overallAdherence).toBe(100);
+    expect(report.habitBreakdown[0].completedDays).toBe(3);
+    expect(report.habitBreakdown[0].currentStreak).toBe(3);
+  });
+});
+
+describe('monthly goals & UID isolation / sync queue', () => {
+  it('computes monthly goals strictly per monthKey', () => {
+    const goals: MonthlyGoal[] = [
+      { id: '1', userId: 'u1', title: 'A', monthKey: '2026-11', completed: true },
+      { id: '2', userId: 'u1', title: 'B', monthKey: '2026-11', completed: false },
+      { id: '3', userId: 'u1', title: 'C', monthKey: '2026-12', completed: true },
+    ];
+    const nov = calculateMonthlyGoalsSummary(goals, '2026-11');
+    expect(nov).toEqual({ total: 2, completed: 1, percentage: 50 });
+
+    const jan = calculateMonthlyGoalsSummary(goals, '2026-01');
+    expect(jan).toEqual({ total: 0, completed: 0, percentage: null });
+  });
+
+  it('isolates offline store per UID and resolves pending queue deterministically', () => {
+    const memoryStorage = new Map<string, string>();
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          get length() {
+            return memoryStorage.size;
+          },
+          key(i: number) {
+            return Array.from(memoryStorage.keys())[i] ?? null;
+          },
+          getItem(k: string) {
+            return memoryStorage.get(k) ?? null;
+          },
+          setItem(k: string, v: string) {
+            memoryStorage.set(k, v);
+          },
+          removeItem(k: string) {
+            memoryStorage.delete(k);
+          },
+        },
+      },
+      configurable: true,
+    });
+
+    setActiveStorageUid('uid_A');
+    writeUserStore('uid_A', 'note_draft_2026-11-30', { title: 'A', content: 'secret' });
+    enqueueMutation('uid_A', {
+      id: 'entry:h1_2026-11-30',
+      kind: 'habit_entry_set',
+      payload: { status: 'done' },
+      clientUpdatedAt: 100,
+    });
+    enqueueMutation('uid_A', {
+      id: 'entry:h1_2026-11-30',
+      kind: 'habit_entry_delete',
+      payload: {},
+      clientUpdatedAt: 200,
+    });
+
+    expect(getPendingMutations('uid_A')).toHaveLength(1);
+    expect(getPendingMutations('uid_A')[0].kind).toBe('habit_entry_delete');
+    expect(createInitialSyncStatus('uid_A').pendingCount).toBe(1);
+
+    removeMutation('uid_A', 'entry:h1_2026-11-30');
+    expect(getPendingMutations('uid_A')).toHaveLength(0);
+
+    // Switching UID clears previous user's local storage completely
+    setActiveStorageUid('uid_B');
+    expect(readUserStore('uid_A', 'note_draft_2026-11-30', null)).toBeNull();
+    clearUserLocalStore('uid_B');
+  });
+});
+
+describe('statsService 4-state, energy/stress, and year period', () => {
+  it('computes mood, energy, and stress averages and supports year period', async () => {
+    const { computeStatsReport } = await import('../../services/statsService');
+    const habit = makeHabit({ createdAtKey: '2026-11-01' });
+    const entries: HabitEntry[] = [
+      { id: 'h1_2026-11-29', userId: 'u1', habitId: 'h1', dateKey: '2026-11-29', status: 'done' },
+      { id: 'h1_2026-11-30', userId: 'u1', habitId: 'h1', dateKey: '2026-11-30', status: 'half' },
+    ];
+    const report = computeStatsReport({
+      period: 'year',
+      habits: [habit],
+      entries,
+      notes: [],
+      dailyMetrics: [
+        {
+          id: '2026-11-29',
+          userId: 'u1',
+          dateKey: '2026-11-29',
+          mood: 'optimistic',
+          energyLevel: 'high',
+          stressLevel: 'low',
+          gratitudeItems: [],
+          moments: [],
+        },
+        {
+          id: '2026-11-30',
+          userId: 'u1',
+          dateKey: '2026-11-30',
+          mood: 'calm',
+          energyLevel: 'low',
+          stressLevel: 'high',
+          gratitudeItems: [],
+          moments: [],
+        },
+      ],
+      monthlyGoals: [],
+      weekStartsOn: 6,
+      todayKey: '2026-11-30',
+    });
+
+    expect(report.period).toBe('year');
+    expect(report.moodCount).toBe(2);
+    expect(report.energyCount).toBe(2);
+    expect(report.stressCount).toBe(2);
+    expect(report.moodAverageRate).toBe(88);
+    expect(report.energyAverageRate).toBe(65);
+    expect(report.stressAverageRate).toBe(55);
+  });
+});
+
+describe('dailyQuotes interleaving & daily color rotation', () => {
+  it('never places two Quranic verses or same-category quotes back-to-back', async () => {
+    const {
+      DAILY_QUOTES,
+      getDailyQuoteForDate,
+      getDailyNameColorForDate,
+      getDailyQuoteColorForDate,
+    } = await import('../dailyQuotes');
+
+    expect(DAILY_QUOTES.length).toBeGreaterThanOrEqual(50);
+    for (let i = 1; i < DAILY_QUOTES.length; i += 1) {
+      expect(DAILY_QUOTES[i].category).not.toBe(DAILY_QUOTES[i - 1].category);
+    }
+    // Check wrap-around as well
+    expect(DAILY_QUOTES[0].category).not.toBe(DAILY_QUOTES[DAILY_QUOTES.length - 1].category);
+
+    // Consecutive days get distinct quotes and rotating name/quote colors
+    const q1 = getDailyQuoteForDate('2026-12-01');
+    const q2 = getDailyQuoteForDate('2026-12-02');
+    expect(q1.text).not.toBe(q2.text);
+
+    const n1 = getDailyNameColorForDate('2026-12-01');
+    const n2 = getDailyNameColorForDate('2026-12-02');
+    expect(n1.swatchHex).not.toBe(n2.swatchHex);
+
+    const c1 = getDailyQuoteColorForDate('2026-12-01');
+    const c2 = getDailyQuoteColorForDate('2026-12-02');
+    expect(c1.swatchHex).not.toBe(c2.swatchHex);
+  });
+});
+
+describe('themePalettes & single monochrome black and white theme', () => {
+  it('uses a single monochrome black and white theme on crisp light/dark canvases', async () => {
+    const {
+      DEFAULT_COLOR_THEME,
+      THEME_PALETTES,
+      getThemePalette,
+      isValidColorThemeId,
+    } = await import('../themePalettes');
+
+    expect(THEME_PALETTES).toHaveLength(1);
+    expect(isValidColorThemeId('sky_mist')).toBe(true);
+    expect(isValidColorThemeId('unknown_theme')).toBe(false);
+    expect(getThemePalette('dawn_rose').id).toBe(DEFAULT_COLOR_THEME);
+    expect(getThemePalette(undefined).id).toBe(DEFAULT_COLOR_THEME);
+
+    // Supports all 7 days for weekStartsOn
+    const tuesdayWeek = getWeekDateKeys('2026-12-02', 2);
+    expect(tuesdayWeek[0]).toBe('2026-12-01');
+
+    const p = THEME_PALETTES[0];
+    expect(p.light.canvas).toBe('#F2F2F7');
+    expect(p.dark.canvas).toBe('#000000');
+    expect(p.light.accent).toBe('#000000');
+    expect(p.dark.accent).toBe('#FFFFFF');
+    expect(p.light.gradientFg).toBe('#FFFFFF');
+    expect(p.dark.gradientFg).toBe('#000000');
+    expect(p.light.aura1).toBe('transparent');
+    expect(p.dark.aura1).toBe('transparent');
+    expect(p.uiRoles).toHaveLength(3);
+    expect(p.light.textPrimary).toBe('#000000');
+    expect(p.dark.textPrimary).toBe('#FFFFFF');
+    expect(p.light.nameColor).toBe('#000000');
+    expect(p.dark.nameColor).toBe('#FFFFFF');
+    expect(p.light.quoteBg).toBeTruthy();
+    expect(p.dark.quoteBg).toBeTruthy();
+    expect(Object.keys(p.navColors)).toEqual([
+      'dashboard',
+      'stats',
+      'journal',
+      'habits',
+      'settings',
+    ]);
+  });
+});
+
+

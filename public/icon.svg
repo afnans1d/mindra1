@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="mindra-bg" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DDAEFF" />
+      <stop offset="50%" stop-color="#A855D8" />
+      <stop offset="100%" stop-color="#530B73" />
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#mindra-bg)" />
+  <path
+    d="M148 342V242C148 201 177 172 214 172C236 172 250 183 256 194C262 183 276 172 298 172C335 172 364 201 364 242V342H312V244C312 225 299 213 283 213C267 213 256 225 256 244V342H204V244C204 225 191 213 175 213C159 213 148 225 148 244V342H148Z"
+    fill="#330445"
+  />
+</svg>
