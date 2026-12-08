@@ -3,12 +3,11 @@ import {
   BarChart3,
   BookOpen,
   CalendarDays,
-  CheckSquare,
   Home,
   Settings,
 } from 'lucide-react';
 
-export type AppRoute = 'dashboard' | 'month' | 'habits' | 'journal' | 'stats' | 'settings';
+export type AppRoute = 'dashboard' | 'month' | 'journal' | 'stats' | 'settings';
 
 export interface NavItem {
   id: AppRoute;
@@ -19,7 +18,6 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'الرئيسية', icon: Home },
   { id: 'month', label: 'الشهر', icon: CalendarDays },
-  { id: 'habits', label: 'العادات', icon: CheckSquare },
   { id: 'journal', label: 'اليوميات', icon: BookOpen },
   { id: 'stats', label: 'الإحصائيات', icon: BarChart3 },
   { id: 'settings', label: 'الإعدادات', icon: Settings },

@@ -90,6 +90,9 @@ export function toArabicErrorMessage(error: unknown): string {
   if (code.includes('auth/too-many-requests')) {
     return 'محاولات كثيرة متتالية. انتظر قليلًا ثم حاول مرة أخرى.';
   }
+  if (code.includes('auth/user-mismatch')) {
+    return 'الحساب المختار لا يطابق الحساب المسجّل حاليًا. اختر نفس الحساب للمتابعة.';
+  }
   if (code.includes('auth/requires-recent-login')) {
     return 'لأسباب أمنية، يرجى إعادة تسجيل الدخول حديثًا ثم تنفيذ حذف الحساب.';
   }

@@ -34,6 +34,11 @@ import {
 } from 'lucide-react';
 import { BrandLoader } from '../components/common/BrandLoader';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import {
+  HabitStatusScrollPicker,
+  type AnchorRectSnapshot,
+} from '../components/common/HabitStatusScrollPicker';
+import { NewUserGuideTubes } from '../components/common/NewUserGuideTubes';
 import { HabitModal } from '../components/forms/HabitModal';
 import { useLocale } from '../contexts/LocaleContext';
 import { useMindraData } from '../contexts/MindraDataContext';
@@ -90,6 +95,7 @@ interface DashboardPageProps {
 interface SelectedCellState {
   habit: Habit;
   dateKey: string;
+  anchorRect: AnchorRectSnapshot;
 }
 
 interface HabitMenuState {
@@ -99,63 +105,6 @@ interface HabitMenuState {
   top: number;
   left: number;
 }
-
-const STATUS_OPTIONS: Array<{
-  status: HabitEntryStatus;
-  label: string;
-  labelEn: string;
-  color: string;
-  lightHex: string;
-  selectedIconHex: string;
-  softBg: string;
-  textLight: string;
-  textDark: string;
-}> = [
-  {
-    status: 'done',
-    label: 'أتممت',
-    labelEn: 'Done',
-    color: '#BCDF45',
-    lightHex: '#EEFF7C',
-    selectedIconHex: '#2B3B04',
-    softBg: 'var(--pastel-sage-bg)',
-    textLight: '#3C4D00',
-    textDark: '#3C4D00',
-  },
-  {
-    status: 'missed',
-    label: 'لم أتمم',
-    labelEn: 'Missed',
-    color: '#FA757A',
-    lightHex: '#FFDAE1',
-    selectedIconHex: '#FFFFFF',
-    softBg: 'var(--pastel-coral-bg)',
-    textLight: '#9C2730',
-    textDark: '#9C2730',
-  },
-  {
-    status: 'half',
-    label: 'أتممت النصف',
-    labelEn: 'Half',
-    color: '#F86C0D',
-    lightHex: '#FFE0CC',
-    selectedIconHex: '#FFFFFF',
-    softBg: 'var(--pastel-amber-bg)',
-    textLight: '#A84200',
-    textDark: '#A84200',
-  },
-  {
-    status: 'skipped',
-    label: 'يوم راحة',
-    labelEn: 'Rest day',
-    color: '#D1BFF3',
-    lightHex: '#ECE3FB',
-    selectedIconHex: '#462F75',
-    softBg: 'var(--pastel-lavender-bg)',
-    textLight: '#462F75',
-    textDark: '#462F75',
-  },
-];
 
 const MOOD_CIRCLES: Array<{
   value: Exclude<MoodType, ''>;
@@ -174,11 +123,11 @@ const MOOD_CIRCLES: Array<{
     value: 'optimistic',
     label: 'مشرقة',
     labelEn: 'Bright',
-    lightHex: '#FFF6CE',
-    swatchHex: '#F0C438',
-    contrastIconHex: '#4A3A00',
-    textLightHex: '#8C6C00',
-    textDarkHex: '#FDE68A',
+    lightHex: '#FFFCCB',
+    swatchHex: '#FFF653',
+    contrastIconHex: '#4A4300',
+    textLightHex: '#7A7100',
+    textDarkHex: '#FFF653',
     bgVar: 'var(--pastel-honey-bg)',
     fgVar: 'var(--pastel-honey-fg)',
     icon: 'smile',
@@ -187,11 +136,11 @@ const MOOD_CIRCLES: Array<{
     value: 'grateful',
     label: 'جيدة',
     labelEn: 'Good',
-    lightHex: '#D8F5E7',
-    swatchHex: '#34C086',
-    contrastIconHex: '#FFFFFF',
-    textLightHex: '#18754E',
-    textDarkHex: '#A7F3D0',
+    lightHex: '#EEFF7C',
+    swatchHex: '#BCDF45',
+    contrastIconHex: '#2B3B04',
+    textLightHex: '#526800',
+    textDarkHex: '#BCDF45',
     bgVar: 'var(--pastel-sage-bg)',
     fgVar: 'var(--pastel-sage-fg)',
     icon: 'smile',
@@ -200,11 +149,11 @@ const MOOD_CIRCLES: Array<{
     value: 'calm',
     label: 'هادئة',
     labelEn: 'Calm',
-    lightHex: '#D8F1FF',
-    swatchHex: '#38BDF8',
-    contrastIconHex: '#FFFFFF',
-    textLightHex: '#0B709E',
-    textDarkHex: '#BAE6FD',
+    lightHex: '#B4E3E9',
+    swatchHex: '#76DDFF',
+    contrastIconHex: '#063B52',
+    textLightHex: '#0A6F91',
+    textDarkHex: '#76DDFF',
     bgVar: 'var(--pastel-mistyBlue-bg)',
     fgVar: 'var(--pastel-mistyBlue-fg)',
     icon: 'meh',
@@ -213,11 +162,11 @@ const MOOD_CIRCLES: Array<{
     value: 'tired',
     label: 'متعبة',
     labelEn: 'Tired',
-    lightHex: '#FFE5DA',
-    swatchHex: '#F29A76',
-    contrastIconHex: '#FFFFFF',
-    textLightHex: '#B05232',
-    textDarkHex: '#FFD0BE',
+    lightHex: '#FFE7DF',
+    swatchHex: '#FFB4A0',
+    contrastIconHex: '#5B2214',
+    textLightHex: '#B24B30',
+    textDarkHex: '#FFB4A0',
     bgVar: 'var(--pastel-peach-bg)',
     fgVar: 'var(--pastel-peach-fg)',
     icon: 'frown',
@@ -226,11 +175,11 @@ const MOOD_CIRCLES: Array<{
     value: 'fluctuating',
     label: 'مرهقة',
     labelEn: 'Drained',
-    lightHex: '#FFE2E6',
-    swatchHex: '#F26D7D',
+    lightHex: '#FFDAE1',
+    swatchHex: '#FA757A',
     contrastIconHex: '#FFFFFF',
-    textLightHex: '#B83949',
-    textDarkHex: '#FECDD3',
+    textLightHex: '#C73940',
+    textDarkHex: '#FA757A',
     bgVar: 'var(--pastel-coral-bg)',
     fgVar: 'var(--pastel-coral-fg)',
     icon: 'frown',
@@ -252,33 +201,33 @@ const ENERGY_META: Array<{
     value: 'high',
     label: 'عالية',
     labelEn: 'High',
-    lightHex: '#D8F5E7',
-    swatchHex: '#34C086',
-    contrastIconHex: '#FFFFFF',
-    textLight: '#18754E',
-    textDark: '#A7F3D0',
+    lightHex: '#EEFF7C',
+    swatchHex: '#BCDF45',
+    contrastIconHex: '#2B3B04',
+    textLight: '#526800',
+    textDark: '#BCDF45',
     softBg: 'var(--pastel-sage-bg)',
   },
   {
     value: 'medium',
     label: 'متوسطة',
     labelEn: 'Medium',
-    lightHex: '#FFEBD2',
-    swatchHex: '#F5A64B',
+    lightHex: '#FFE0CC',
+    swatchHex: '#F86C0D',
     contrastIconHex: '#FFFFFF',
-    textLight: '#A86212',
-    textDark: '#FDE0B6',
+    textLight: '#C25000',
+    textDark: '#FFB4A0',
     softBg: 'var(--pastel-amber-bg)',
   },
   {
     value: 'low',
     label: 'منخفضة',
     labelEn: 'Low',
-    lightHex: '#FFE2E6',
-    swatchHex: '#F26D7D',
+    lightHex: '#FFDAE1',
+    swatchHex: '#FA757A',
     contrastIconHex: '#FFFFFF',
-    textLight: '#B83949',
-    textDark: '#FECDD3',
+    textLight: '#C73940',
+    textDark: '#FA757A',
     softBg: 'var(--pastel-coral-bg)',
   },
 ];
@@ -298,33 +247,33 @@ const STRESS_META: Array<{
     value: 'high',
     label: 'مرتفع',
     labelEn: 'High',
-    lightHex: '#FFE2E6',
-    swatchHex: '#F26D7D',
+    lightHex: '#FFDAE1',
+    swatchHex: '#FA757A',
     contrastIconHex: '#FFFFFF',
-    textLight: '#B83949',
-    textDark: '#FECDD3',
+    textLight: '#C73940',
+    textDark: '#FA757A',
     softBg: 'var(--pastel-coral-bg)',
   },
   {
     value: 'medium',
     label: 'متوسط',
     labelEn: 'Medium',
-    lightHex: '#FFEBD2',
-    swatchHex: '#F5A64B',
+    lightHex: '#FFE0CC',
+    swatchHex: '#F86C0D',
     contrastIconHex: '#FFFFFF',
-    textLight: '#A86212',
-    textDark: '#FDE0B6',
+    textLight: '#C25000',
+    textDark: '#FFB4A0',
     softBg: 'var(--pastel-amber-bg)',
   },
   {
     value: 'low',
     label: 'منخفض',
     labelEn: 'Low',
-    lightHex: '#D8F1FF',
-    swatchHex: '#38BDF8',
-    contrastIconHex: '#FFFFFF',
-    textLight: '#0B709E',
-    textDark: '#BAE6FD',
+    lightHex: '#B4E3E9',
+    swatchHex: '#76DDFF',
+    contrastIconHex: '#063B52',
+    textLight: '#0A6F91',
+    textDark: '#76DDFF',
     softBg: 'var(--pastel-mistyBlue-bg)',
   },
 ];
@@ -368,9 +317,9 @@ function getHabitStatusSummary(
   const isEn = locale === 'en';
   if ((completedDays === 0 && missedDays === 0) || rate === null) {
     return {
-      label: isEn ? 'Building' : 'تحتاج استمرارية',
-      color: '#462F75',
-      bg: '#D1BFF3',
+      label: isEn ? 'Not logged' : 'غير مسجّل',
+      color: '#52525B',
+      bg: '#EFEFF1',
     };
   }
   if (rate >= 75) {
@@ -846,11 +795,42 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
     void persistReflection({ moments: nextMoments });
   };
 
-  const handleToggleSelectedCell = (habit: Habit, dateKey: string) => {
+  const handleToggleSelectedCell = (
+    habit: Habit,
+    dateKey: string,
+    targetEl: HTMLButtonElement
+  ) => {
     setHabitMenu(null);
+    const rect = targetEl.getBoundingClientRect();
+    const anchorRect: AnchorRectSnapshot = {
+      top: rect.top,
+      bottom: rect.bottom,
+      left: rect.left,
+      right: rect.right,
+      width: rect.width,
+      height: rect.height,
+    };
     setSelectedCell((prev) =>
-      prev && prev.habit.id === habit.id && prev.dateKey === dateKey ? null : { habit, dateKey }
+      prev && prev.habit.id === habit.id && prev.dateKey === dateKey
+        ? null
+        : { habit, dateKey, anchorRect }
     );
+  };
+
+  const handleConfirmSelectedCellStatus = (nextStatus: HabitEntryStatus | null) => {
+    if (!selectedCell) return;
+    const { habit, dateKey } = selectedCell;
+    const currentStatus = entryMap.get(`${habit.id}_${dateKey}`)?.status;
+    setSelectedCell(null);
+    if (nextStatus === null) {
+      if (currentStatus) {
+        void toggleEntryStatus(habit.id, dateKey, currentStatus);
+      }
+      return;
+    }
+    if (nextStatus !== currentStatus) {
+      void toggleEntryStatus(habit.id, dateKey, nextStatus);
+    }
   };
 
   const openHabitActionMenu = (
@@ -937,11 +917,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
     gradientClass: string;
     habitsList: Habit[];
     scrollRef: React.RefObject<HTMLDivElement | null>;
+    tourId?: string;
   }) => {
-    const { type, title, barBackground, addLabel, gradientClass, habitsList, scrollRef } = params;
+    const { type, title, barBackground, addLabel, gradientClass, habitsList, scrollRef, tourId } =
+      params;
 
     return (
-      <section className="ios-glass rounded-[2rem] p-4 sm:p-6 space-y-4">
+      <section data-tour={tourId} className="ios-glass rounded-[2rem] p-4 sm:p-6 space-y-4">
         {/* Title Row */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -1229,7 +1211,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                                   type="button"
                                   data-matrix-cell="true"
                                   aria-expanded={isSelectedCell}
-                                  onClick={() => handleToggleSelectedCell(habit, dk)}
+                                  onClick={(e) =>
+                                    handleToggleSelectedCell(habit, dk, e.currentTarget)
+                                  }
                                   title={t(
                                     `${habit.title} — يوم ${dayNum} (يوم راحة)`,
                                     `${habit.title} — Day ${dayNum} (Rest day)`
@@ -1243,7 +1227,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                                   {status ? (
                                     <span
                                       className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-transform duration-150 ${
-                                        isSelectedCell ? 'scale-110' : ''
+                                        isSelectedCell
+                                          ? 'scale-110 ring-2 ring-[var(--accent-primary)]/45 ring-offset-2 ring-offset-[var(--bg-surface)]'
+                                          : ''
                                       }`}
                                       style={getStatusCircleStyle(status, isDark)}
                                     >
@@ -1252,7 +1238,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                                   ) : (
                                     <span
                                       className={`h-2 w-2 rounded-full block transition-transform duration-150 ${
-                                        isSelectedCell ? 'scale-125' : ''
+                                        isSelectedCell
+                                          ? 'scale-150 ring-4 ring-[var(--accent-primary)]/25'
+                                          : ''
                                       }`}
                                       style={{
                                         backgroundColor: isDark
@@ -1284,7 +1272,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                                 type="button"
                                 data-matrix-cell="true"
                                 aria-expanded={isSelectedCell}
-                                onClick={() => handleToggleSelectedCell(habit, dk)}
+                                onClick={(e) =>
+                                  handleToggleSelectedCell(habit, dk, e.currentTarget)
+                                }
                                 title={t(
                                   `${habit.title} — يوم ${dayNum}`,
                                   `${habit.title} — Day ${dayNum}`
@@ -1297,7 +1287,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                               >
                                 <span
                                   className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-transform duration-150 ${
-                                    isSelectedCell ? 'scale-110' : ''
+                                    isSelectedCell
+                                      ? 'scale-110 ring-2 ring-[var(--accent-primary)]/45 ring-offset-2 ring-offset-[var(--bg-surface)]'
+                                      : ''
                                   }`}
                                   style={getStatusCircleStyle(status, isDark)}
                                 >
@@ -1315,12 +1307,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                           <div className="leading-tight">
                             <p
                               className="text-xs font-extrabold"
-                              style={{ color: isDark ? '#BCDF45' : '#526800' }}
+                              style={{
+                                color:
+                                  adherence.adherenceRate !== null
+                                    ? isDark
+                                      ? '#BCDF45'
+                                      : '#526800'
+                                    : isDark
+                                      ? '#71717A'
+                                      : '#A1A1AA',
+                              }}
                             >
-                              {adherence.adherenceRate ?? 0}%
+                              {adherence.adherenceRate !== null
+                                ? `${adherence.adherenceRate}%`
+                                : '—'}
                             </p>
                             <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
-                              {adherence.completedDays}/{adherence.dueDays} {t('يوم', 'd')}
+                              {adherence.dueDays > 0
+                                ? `${adherence.completedDays}/${adherence.dueDays} ${t('يوم', 'd')}`
+                                : t('غير مسجّل', 'Not logged')}
                             </p>
                           </div>
                         </td>
@@ -1363,117 +1368,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
           </div>
         </div>
 
-        {/* Inline Horizontal Scrollable Liquid Glass Status Picker */}
-        {selectedCell &&
-          selectedCell.habit.type === type &&
-          (() => {
-            const currentStatus =
-              entryMap.get(`${selectedCell.habit.id}_${selectedCell.dateKey}`)?.status;
-            const selectedPalette = PASTEL_PALETTE[selectedCell.habit.color];
-            const pickedDay = Number(selectedCell.dateKey.slice(8, 10));
-            return (
-              <div
-                data-inline-status-picker="true"
-                role="region"
-                aria-label={t(
-                  `تحديد حالة ${selectedCell.habit.title} يوم ${pickedDay}`,
-                  `Set status for ${selectedCell.habit.title} day ${pickedDay}`
-                )}
-                className="rounded-[1.5rem] ios-glass-floating px-3.5 py-2.5 space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2 px-1">
-                  <p
-                    className="text-xs sm:text-sm font-extrabold truncate"
-                    style={{
-                      color: isDark
-                        ? selectedPalette.accessibleTextDarkHex
-                        : selectedPalette.accessibleTextLightHex,
-                    }}
-                  >
-                    {selectedCell.habit.title} • {t(`يوم ${pickedDay}`, `Day ${pickedDay}`)}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCell(null)}
-                    aria-label={t('إغلاق شريط الحالة', 'Close status picker')}
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0 transition-colors"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2 overflow-x-auto ios-scroll-x pb-0.5">
-                  {STATUS_OPTIONS.map((opt) => {
-                    const isSelected = currentStatus === opt.status;
-                    return (
-                      <button
-                        key={opt.status}
-                        type="button"
-                        onClick={() => {
-                          void toggleEntryStatus(
-                            selectedCell.habit.id,
-                            selectedCell.dateKey,
-                            opt.status
-                          );
-                          setSelectedCell(null);
-                        }}
-                        style={
-                          isSelected
-                            ? getLiquidGlassPillStyle(
-                                opt.lightHex,
-                                opt.color,
-                                opt.textLight,
-                                isDark,
-                                true
-                              )
-                            : undefined
-                        }
-                        className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-transform active:scale-95 ${
-                          isSelected
-                            ? ''
-                            : 'ios-glass-subtle text-[var(--text-primary)] hover:scale-[1.02]'
-                        }`}
-                      >
-                        <span
-                          className="flex h-[20px] w-[20px] items-center justify-center rounded-full shrink-0"
-                          style={getLiquidGlassOrbStyle({
-                            lightHex: opt.lightHex,
-                            swatchHex: opt.color,
-                            selected: isSelected,
-                            isDark,
-                            selectedIconHex: opt.selectedIconHex,
-                            idleIconHex: opt.textLight,
-                            compact: true,
-                          })}
-                        >
-                          {renderStatusGlyph(opt.status, 'xs', 'currentColor')}
-                        </span>
-                        <span>{t(opt.label, opt.labelEn)}</span>
-                      </button>
-                    );
-                  })}
-
-                  {currentStatus && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void toggleEntryStatus(
-                          selectedCell.habit.id,
-                          selectedCell.dateKey,
-                          currentStatus
-                        );
-                        setSelectedCell(null);
-                      }}
-                      className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface-subtle)]/80 px-3.5 py-1.5 text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-transform active:scale-95"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      <span>{t('مسح التحديد', 'Clear')}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
       </section>
     );
   };
@@ -1485,17 +1379,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
         <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-[var(--text-primary)] leading-tight">
           {firstName ? (
             <>
-              {t('مرحبًا', 'Welcome')}{' '}
+              {t('مرحباً', 'Welcome')}{' '}
               <span style={{ color: 'var(--theme-name-color)' }}>{firstName}</span>
             </>
           ) : (
-            <span style={{ color: 'var(--theme-name-color)' }}>{t('مرحبًا', 'Welcome')}</span>
+            <span style={{ color: 'var(--theme-name-color)' }}>{t('مرحباً', 'Welcome')}</span>
           )}
         </h1>
         <p className="text-sm font-medium text-[var(--text-secondary)]">
           {formatBulletArabicDate(todayKey, locale)}
         </p>
         <div
+          data-tour="daily-quote"
           className="inline-flex items-center gap-2.5 rounded-full px-5 sm:px-6 py-2.5 sm:py-3 max-w-full transition-all"
           style={getLiquidGlassPillStyle(
             isDark ? quoteColor.quoteBgDark : quoteColor.quoteBgLight,
@@ -1510,7 +1405,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
               aria-hidden="true"
               viewBox="0 0 24 24"
               fill="currentColor"
-              className="h-3.5 w-3.5 opacity-80 shrink-0"
+              className={`h-3.5 w-3.5 opacity-80 shrink-0 ${isRtl ? '' : 'rotate-180'}`}
             >
               <path d="M9.983 3v7.391c0 5.704-3.731 9.57-8.983 10.609l-.995-2.151c2.432-.917 3.995-3.638 3.995-5.849h-4v-10h9.983zm14.017 0v7.391c0 5.704-3.748 9.571-9 10.609l-.996-2.151c2.433-.917 3.996-3.638 3.996-5.849h-3.983v-10h9.983z" />
             </svg>
@@ -1523,13 +1418,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
               aria-hidden="true"
               viewBox="0 0 24 24"
               fill="currentColor"
-              className="h-3.5 w-3.5 opacity-80 shrink-0 scale-x-[-1]"
+              className={`h-3.5 w-3.5 opacity-80 shrink-0 ${isRtl ? 'scale-x-[-1]' : ''}`}
             >
               <path d="M9.983 3v7.391c0 5.704-3.731 9.57-8.983 10.609l-.995-2.151c2.432-.917 3.995-3.638 3.995-5.849h-4v-10h9.983zm14.017 0v7.391c0 5.704-3.748 9.571-9 10.609l-.996-2.151c2.433-.917 3.996-3.638 3.996-5.849h-3.983v-10h9.983z" />
             </svg>
           )}
         </div>
       </header>
+
+      {/* First-Time New User iOS 2026 Colored Liquid Glass Guide Tubes */}
+      <NewUserGuideTubes />
 
       {/* Customizable / Uploadable Hero Header Banner (with tap-to-reveal controls & drag/slider/zoom crop) */}
       <input
@@ -1546,6 +1444,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              data-tour="dashboard-header"
               onClick={() => setBannerControlsOpen((v) => !v)}
               aria-expanded={bannerControlsOpen}
               className="inline-flex items-center gap-2 rounded-full ios-glass-subtle px-3.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
@@ -1589,6 +1488,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
         ) : (
           <div
             ref={bannerFrameRef}
+            data-tour="dashboard-header"
             role={isRepositioningBanner ? 'application' : 'button'}
             tabIndex={0}
             aria-expanded={isRepositioningBanner ? undefined : bannerControlsOpen}
@@ -1892,6 +1792,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
         gradientClass: 'mindra-positive-gradient',
         habitsList: positiveHabits,
         scrollRef: positiveScrollRef,
+        tourId: 'positive-habits',
       })}
 
       {/* 2. Negative Habits Matrix Table */}
@@ -1903,6 +1804,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
         gradientClass: 'mindra-negative-gradient',
         habitsList: negativeHabits,
         scrollRef: negativeScrollRef,
+        tourId: 'negative-habits',
       })}
 
       {/* 3. Daily Reflection Sheet */}
@@ -1920,10 +1822,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch">
           <div className="lg:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch">
             {/* Notes & Thoughts Inner Card */}
-            <div className="rounded-[1.75rem] ios-glass-subtle p-4 sm:p-5 flex flex-col gap-3.5">
+            <div
+              data-tour="daily-notes"
+              className="rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 flex flex-col gap-3.5 transition-colors"
+            >
               <h3
                 className="text-base sm:text-lg font-extrabold"
-                style={{ color: isDark ? '#BAE6FD' : '#0B709E' }}
+                style={{ color: isDark ? '#76DDFF' : '#0A6F91' }}
               >
                 {t('الملاحظات والأفكار', 'Notes & Thoughts')}
               </h3>
@@ -1939,16 +1844,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                   'Write your notes, thoughts, or anything worth remembering about today...'
                 )}
                 aria-label={t('الملاحظات والأفكار', 'Notes & Thoughts')}
-                className="w-full flex-1 min-h-[126px] rounded-2xl ios-input px-4 py-3.5 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                className="w-full flex-1 min-h-[126px] rounded-[28px] ios-input px-5 py-4 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
             </div>
 
             {/* 3 Numbered Gratitude Rows Inner Card */}
-            <div className="rounded-[1.75rem] ios-glass-subtle p-4 sm:p-5 flex flex-col gap-3.5">
+            <div className="rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 flex flex-col gap-3.5 transition-colors">
               <div className="flex items-center justify-between gap-2">
                 <h3
                   className="text-base sm:text-lg font-extrabold"
-                  style={{ color: isDark ? '#FECDD3' : '#B83949' }}
+                  style={{ color: isDark ? '#FFDAE1' : '#C73940' }}
                 >
                   {t('أشياء أمتنّ لها اليوم', 'Grateful For Today')}
                 </h3>
@@ -1969,11 +1874,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                     <span
                       className="flex h-7 w-7 items-center justify-center rounded-full text-xs font-extrabold tabular-nums shrink-0"
                       style={getLiquidGlassOrbStyle({
-                        lightHex: '#FFE2E6',
-                        swatchHex: '#F26D7D',
+                        lightHex: '#FFDAE1',
+                        swatchHex: '#FA757A',
                         selected: false,
                         isDark,
-                        idleIconHex: '#B83949',
+                        idleIconHex: '#C73940',
                       })}
                     >
                       {idx + 1}
@@ -1996,7 +1901,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                       }}
                       placeholder={t('أمتنّ اليوم لـ...', 'Today I am grateful for...')}
                       aria-label={t(`امتنان رقم ${idx + 1}`, `Gratitude item ${idx + 1}`)}
-                      className="flex-1 rounded-2xl ios-input px-4 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                      className="flex-1 rounded-full ios-input px-5 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                     />
                   </div>
                 ))}
@@ -2004,10 +1909,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
             </div>
 
             {/* Memorable Moment Single-Line Inner Card */}
-            <div className="lg:col-span-2 rounded-[1.75rem] ios-glass-subtle p-4 sm:p-5 space-y-3">
+            <div className="lg:col-span-2 rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 space-y-3 transition-colors">
               <h3
                 className="text-base sm:text-lg font-extrabold"
-                style={{ color: isDark ? '#DDD6FE' : '#6346B8' }}
+                style={{ color: isDark ? '#D1BFF3' : '#593D94' }}
               >
                 {t('لحظة لا تُنسى', 'Memorable Moment')} (
                 {formatArabicShortDate(selectedJournalDateKey, locale)})
@@ -2029,19 +1934,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                   'One line to capture the best moment of today...'
                 )}
                 aria-label={t('لحظة لا تُنسى', 'Memorable Moment')}
-                className="w-full rounded-2xl ios-input px-4 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                className="w-full rounded-full ios-input px-5 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
             </div>
           </div>
 
           {/* Unified Smart Single-Space iOS Wellbeing Card (Mood · Energy · Stress) */}
-          <div className="lg:col-span-2 rounded-[1.75rem] ios-glass-subtle p-3.5 sm:px-5 sm:py-4">
+          <div
+            data-tour="daily-wellness"
+            className="lg:col-span-2 rounded-[1.75rem] bg-[#F9F9F9] dark:bg-[#262629] border border-black/[0.045] dark:border-white/[0.10] p-3.5 sm:px-5 sm:py-4 transition-colors"
+          >
             {/* Refined Native Apple iOS Single-Line Segmented Control for iPhone, Fold & iPad Portrait */}
             <div className="lg:hidden space-y-4">
               <div
                 role="tablist"
                 aria-label={t('حالة اليوم', 'Daily check-in')}
-                className="relative grid grid-cols-3 items-center h-10 rounded-full p-[3px] bg-[#767680]/[0.15] dark:bg-white/[0.12]"
+                className="relative grid grid-cols-3 items-center h-10 rounded-full p-[3px] bg-black/[0.045] dark:bg-white/[0.14]"
               >
                 {(
                   [
@@ -2582,6 +2490,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
           </div>,
           document.body
         )}
+
+      <HabitStatusScrollPicker
+        open={Boolean(selectedCell)}
+        habit={selectedCell?.habit ?? null}
+        dateKey={selectedCell?.dateKey ?? ''}
+        currentStatus={
+          selectedCell
+            ? entryMap.get(`${selectedCell.habit.id}_${selectedCell.dateKey}`)?.status
+            : undefined
+        }
+        anchorRect={selectedCell?.anchorRect ?? null}
+        isDark={isDark}
+        onConfirm={handleConfirmSelectedCellStatus}
+        onClose={() => setSelectedCell(null)}
+      />
 
       <HabitModal
         open={habitModalOpen}

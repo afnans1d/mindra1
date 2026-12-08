@@ -95,7 +95,7 @@ describe('habitSchedule & adherence', () => {
     expect(res.adherenceRate).toBe(100);
   });
 
-  it('deduplicates entries for the same habit and day', () => {
+  it('deduplicates entries for the same habit and day and ignores unlogged days', () => {
     const habit = makeHabit({ createdAtKey: '2026-11-28' });
     const entries: HabitEntry[] = [
       { id: 'h1_2026-11-29', userId: 'u1', habitId: 'h1', dateKey: '2026-11-29', status: 'done' },
@@ -104,10 +104,32 @@ describe('habitSchedule & adherence', () => {
     const map = buildEntryMap(entries);
     expect(map.size).toBe(1);
 
+    // 2026-11-28 and 2026-11-30 have no logged entry so only 2026-11-29 is counted
     const res = calculateHabitAdherence(habit, entries, '2026-11-28', '2026-11-30', '2026-11-30');
-    expect(res.dueDays).toBe(3);
+    expect(res.dueDays).toBe(1);
     expect(res.completedDays).toBe(1);
-    expect(res.adherenceRate).toBe(33);
+    expect(res.adherenceRate).toBe(100);
+
+    // Completely unlogged range yields null adherenceRate instead of 0%
+    const emptyRes = calculateHabitAdherence(habit, [], '2026-11-28', '2026-11-30', '2026-11-30');
+    expect(emptyRes.dueDays).toBe(0);
+    expect(emptyRes.adherenceRate).toBeNull();
+
+    // Explicit missed entry IS counted in dueDays and lowers adherence
+    const withMissed = calculateHabitAdherence(
+      habit,
+      [
+        ...entries,
+        { id: 'h1_2026-11-30', userId: 'u1', habitId: 'h1', dateKey: '2026-11-30', status: 'missed' },
+      ],
+      '2026-11-28',
+      '2026-11-30',
+      '2026-11-30'
+    );
+    expect(withMissed.dueDays).toBe(2);
+    expect(withMissed.completedDays).toBe(1);
+    expect(withMissed.missedDays).toBe(1);
+    expect(withMissed.adherenceRate).toBe(50);
   });
 
   it('calculates current and best streak without breaking on unscheduled days or in-progress today', () => {
@@ -316,6 +338,41 @@ describe('statsService 4-state, energy/stress, and year period', () => {
     expect(report.moodAverageRate).toBe(88);
     expect(report.energyAverageRate).toBe(65);
     expect(report.stressAverageRate).toBe(55);
+    // Only the 2 logged days (Nov 29 done=100%, Nov 30 half=50%) count -> 75% avg, not diluted by ~300 unlogged days
+    expect(report.totalDue).toBe(2);
+    expect(report.positiveLoggedDays).toBe(2);
+    expect(report.negativeLoggedDays).toBe(0);
+    expect(report.overallAdherence).toBe(75);
+    expect(report.positiveAdherence).toBe(75);
+    expect(report.negativeAdherence).toBeNull();
+    const loggedOverview = report.overviewTrend.filter(
+      (p) => p.positive !== null || p.negative !== null || p.mood !== null
+    );
+    const unloggedDay = report.overviewTrend.find((p) => p.dateKey === '2026-11-28');
+    expect(unloggedDay).toMatchObject({
+      dateKey: '2026-11-28',
+      positive: null,
+      negative: null,
+      mood: null,
+    });
+    expect(loggedOverview).toHaveLength(2);
+    expect(loggedOverview[0]).toMatchObject({
+      dateKey: '2026-11-29',
+      positive: 100,
+      negative: null,
+      mood: 100,
+    });
+    expect(loggedOverview[1]).toMatchObject({
+      dateKey: '2026-11-30',
+      positive: 50,
+      negative: null,
+      mood: 75,
+    });
+    expect(
+      report.wellnessTrend.filter(
+        (p) => p.mood !== null || p.energy !== null || p.stress !== null
+      )
+    ).toHaveLength(2);
   });
 });
 
@@ -323,14 +380,21 @@ describe('dailyQuotes interleaving & daily color rotation', () => {
   it('never places two Quranic verses or same-category quotes back-to-back', async () => {
     const {
       DAILY_QUOTES,
+      DAILY_QUOTES_EN,
       getDailyQuoteForDate,
       getDailyNameColorForDate,
       getDailyQuoteColorForDate,
     } = await import('../dailyQuotes');
 
     expect(DAILY_QUOTES.length).toBeGreaterThanOrEqual(50);
-    for (let i = 1; i < DAILY_QUOTES.length; i += 1) {
-      expect(DAILY_QUOTES[i].category).not.toBe(DAILY_QUOTES[i - 1].category);
+    expect(DAILY_QUOTES_EN.length).toBe(DAILY_QUOTES.length);
+
+    for (let i = 0; i < DAILY_QUOTES.length; i += 1) {
+      expect(DAILY_QUOTES_EN[i].category).toBe(DAILY_QUOTES[i].category);
+      expect(DAILY_QUOTES_EN[i].text.length).toBeGreaterThan(10);
+      if (i > 0) {
+        expect(DAILY_QUOTES[i].category).not.toBe(DAILY_QUOTES[i - 1].category);
+      }
     }
     // Check wrap-around as well
     expect(DAILY_QUOTES[0].category).not.toBe(DAILY_QUOTES[DAILY_QUOTES.length - 1].category);
@@ -339,6 +403,10 @@ describe('dailyQuotes interleaving & daily color rotation', () => {
     const q1 = getDailyQuoteForDate('2026-12-01');
     const q2 = getDailyQuoteForDate('2026-12-02');
     expect(q1.text).not.toBe(q2.text);
+
+    // Matching Arabic & English category on any date
+    const qEn = getDailyQuoteForDate('2026-12-01', 'en');
+    expect(qEn.category).toBe(q1.category);
 
     const n1 = getDailyNameColorForDate('2026-12-01');
     const n2 = getDailyNameColorForDate('2026-12-02');
@@ -370,7 +438,7 @@ describe('themePalettes & single monochrome black and white theme', () => {
     expect(tuesdayWeek[0]).toBe('2026-12-01');
 
     const p = THEME_PALETTES[0];
-    expect(p.light.canvas).toBe('#F2F2F7');
+    expect(p.light.canvas).toBe('#FAFAFA');
     expect(p.dark.canvas).toBe('#000000');
     expect(p.light.accent).toBe('#000000');
     expect(p.dark.accent).toBe('#FFFFFF');

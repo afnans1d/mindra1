@@ -4,6 +4,7 @@ import { auth, isFirebaseConfigured, testFirestoreConnection } from '../lib/fire
 import { toArabicErrorMessage } from '../lib/firestoreError';
 import { setActiveStorageUid } from '../lib/sync/offlineStore';
 import {
+  deleteUserAccountAndData,
   ensureUserProfile,
   reloadCurrentUser,
   signOutUser,
@@ -18,6 +19,8 @@ interface AuthContextValue {
   authReady: boolean;
   user: User | null;
   profile: UserProfile | null;
+  isNewAccount: boolean;
+  consumeNewAccountFlag: () => void;
   needsEmailVerification: boolean;
   firebaseReady: boolean;
   connectionState: 'checking' | 'online' | 'offline' | 'unconfigured';
@@ -25,6 +28,7 @@ interface AuthContextValue {
   refreshSession: () => Promise<void>;
   saveDisplayName: (name: string) => Promise<void>;
   savePreferences: (prefs: UserPreferences) => Promise<void>;
+  deleteAccount: (password?: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -36,6 +40,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [isNewAccount, setIsNewAccount] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [connectionState, setConnectionState] = useState<
     'checking' | 'online' | 'offline' | 'unconfigured'
@@ -57,6 +62,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!firebaseUser) {
         setUser(null);
         setProfile(null);
+        setIsNewAccount(false);
         setAuthError(null);
         setAuthReady(true);
         return;
@@ -66,8 +72,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthError(null);
 
       try {
-        const userProfile = await ensureUserProfile(firebaseUser);
+        const { profile: userProfile, isNewAccount: createdNow } =
+          await ensureUserProfile(firebaseUser);
         setProfile(userProfile);
+        if (createdNow) {
+          setIsNewAccount(true);
+        }
         if (userProfile.preferences.theme) {
           setTheme(userProfile.preferences.theme);
         }
@@ -149,10 +159,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [setColorTheme, setLocale, setTheme, user]
   );
 
+  const consumeNewAccountFlag = useCallback(() => {
+    setIsNewAccount(false);
+  }, []);
+
+  const deleteAccount = useCallback(
+    async (password?: string) => {
+      const targetUser = auth?.currentUser ?? user;
+      if (!targetUser) return;
+      await deleteUserAccountAndData(targetUser, password);
+      setProfile(null);
+      setUser(null);
+      setIsNewAccount(false);
+      setAuthError(null);
+    },
+    [user]
+  );
+
   const logout = useCallback(async () => {
     const uid = user?.uid;
     setProfile(null);
     setUser(null);
+    setIsNewAccount(false);
     setAuthError(null);
     await signOutUser(uid);
   }, [user]);
@@ -165,6 +193,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authReady,
         user,
         profile,
+        isNewAccount,
+        consumeNewAccountFlag,
         needsEmailVerification,
         firebaseReady: isFirebaseConfigured,
         connectionState,
@@ -172,6 +202,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         refreshSession,
         saveDisplayName,
         savePreferences,
+        deleteAccount,
         logout,
       }}
     >

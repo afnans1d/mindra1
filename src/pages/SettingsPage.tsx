@@ -9,21 +9,28 @@ import {
   LogOut,
   Moon,
   RefreshCw,
+  Sparkles,
   Sun,
   Trash2,
   Wifi,
 } from 'lucide-react';
+import { motion } from 'motion/react';
+import { requestNewUserGuideReplay } from '../components/common/NewUserGuideTubes';
 import { PWAInstallButton } from '../components/common/PWAInstallButton';
 import { useLocale } from '../contexts/LocaleContext';
 import { useMindraData } from '../contexts/MindraDataContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { toArabicErrorMessage } from '../lib/firestoreError';
-import { deleteUserAccountAndData, sendPasswordReset } from '../services/authService';
-import type { LocaleCode, WeekStartDay } from '../types/user';
+import { sendPasswordReset } from '../services/authService';
+import type { LocaleCode } from '../types/user';
 
-export const SettingsPage: React.FC = () => {
-  const { user, profile, saveDisplayName, savePreferences, logout } = useAuth();
+interface SettingsPageProps {
+  onShowGuide?: () => void;
+}
+
+export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
+  const { user, profile, saveDisplayName, savePreferences, deleteAccount, logout } = useAuth();
   const { syncStatus, flushPendingQueue, reloadAll } = useMindraData();
   const { theme, setTheme } = useTheme();
   const { locale, isRtl, setLocale, t } = useLocale();
@@ -37,10 +44,12 @@ export const SettingsPage: React.FC = () => {
 
   const [deleteStepOpen, setDeleteStepOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [needsPasswordReauth, setNeedsPasswordReauth] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const isPasswordProvider = user?.providerData.some((p) => p.providerId === 'password') ?? false;
-  const weekStartsOn = profile?.preferences.weekStartsOn ?? 6;
   const RowChevron = isRtl ? ChevronLeft : ChevronRight;
   const deleteKeyword = locale === 'en' ? 'DELETE' : 'حذف';
   const isDeleteConfirmed =
@@ -87,21 +96,6 @@ export const SettingsPage: React.FC = () => {
     );
   };
 
-  const handleWeekStartChange = (nextDay: WeekStartDay) => {
-    if (profile) {
-      void savePreferences({
-        ...profile.preferences,
-        weekStartsOn: nextDay,
-      });
-      setStatusMessage(
-        t(
-          'تم حفظ بداية الأسبوع وتحديث التقويم والإحصائيات.',
-          'Week start day saved and synced across stats.'
-        )
-      );
-    }
-  };
-
   const handleSendPasswordReset = async () => {
     if (!user?.email) return;
     setStatusMessage(null);
@@ -121,12 +115,40 @@ export const SettingsPage: React.FC = () => {
 
   const handleDeleteAccount = async () => {
     if (!user || deleteBusy || !isDeleteConfirmed) return;
+    if (needsPasswordReauth && isPasswordProvider && !deletePassword.trim()) {
+      setDeleteError(
+        t('أدخل كلمة المرور الحالية لتأكيد حذف الحساب.', 'Enter your current password to confirm.')
+      );
+      return;
+    }
     setDeleteBusy(true);
+    setDeleteError(null);
     setErrorMessage(null);
     try {
-      await deleteUserAccountAndData(user);
+      await deleteAccount(deletePassword.trim() || undefined);
     } catch (err) {
-      setErrorMessage(toArabicErrorMessage(err));
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setDeleteError(
+          t(
+            'تم إلغاء نافذة التأكيد. اضغط مرة أخرى لإتمام حذف الحساب.',
+            'Confirmation popup was closed. Tap again to finish deleting your account.'
+          )
+        );
+      } else if (code === 'auth/requires-recent-login' && isPasswordProvider) {
+        setNeedsPasswordReauth(true);
+        setDeleteError(
+          t(
+            'أدخل كلمة المرور الحالية لتأكيد هويتك ثم اضغط تأكيد الحذف.',
+            'Enter your current password to verify your identity, then confirm deletion.'
+          )
+        );
+      } else {
+        setDeleteError(toArabicErrorMessage(err));
+      }
       setDeleteBusy(false);
     }
   };
@@ -135,28 +157,12 @@ export const SettingsPage: React.FC = () => {
     .trim()
     .slice(0, 1);
 
-  const weekdayOptions: Array<{ day: WeekStartDay; label: string }> = [
-    { day: 6, label: t('السبت', 'Saturday') },
-    { day: 0, label: t('الأحد', 'Sunday') },
-    { day: 1, label: t('الاثنين', 'Monday') },
-    { day: 2, label: t('الثلاثاء', 'Tuesday') },
-    { day: 3, label: t('الأربعاء', 'Wednesday') },
-    { day: 4, label: t('الخميس', 'Thursday') },
-    { day: 5, label: t('الجمعة', 'Friday') },
-  ];
-
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
       <div>
         <h1 className="font-display text-3xl font-extrabold mindra-gradient-text">
           {t('الإعدادات', 'Settings')}
         </h1>
-        <p className="mt-1 text-sm text-[var(--text-secondary)]">
-          {t(
-            'تخصيص الحساب، المظهر، اللغة، وتفضيلات النظام',
-            'Customize your account, appearance, language, and preferences'
-          )}
-        </p>
       </div>
 
       {statusMessage && (
@@ -272,122 +278,88 @@ export const SettingsPage: React.FC = () => {
 
         <div className="rounded-2xl ios-glass-subtle divide-y divide-[var(--glass-border)] overflow-hidden">
           {/* Language */}
-          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                {t('لغة التطبيق', 'App language')}
-              </h3>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                {t(
-                  'التبديل الفوري بين العربية والإنجليزية واتجاه الواجهة',
-                  'Switch instantly between Arabic (RTL) and English (LTR)'
-                )}
-              </p>
-            </div>
+          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-[var(--text-primary)]">
+              {t('لغة التطبيق', 'App language')}
+            </h3>
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-full ios-segment-track self-start sm:self-center">
-              <button
-                type="button"
-                onClick={() => handleLocaleChange('ar')}
-                aria-pressed={locale === 'ar'}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
-                  locale === 'ar'
-                    ? 'mindra-gradient-bg shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Globe className="h-3.5 w-3.5" />
-                <span>العربية</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleLocaleChange('en')}
-                aria-pressed={locale === 'en'}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
-                  locale === 'en'
-                    ? 'mindra-gradient-bg shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <span>English</span>
-              </button>
+            <div className="relative inline-flex items-center p-1 rounded-full ios-segment-track self-start sm:self-center">
+              {(
+                [
+                  { key: 'ar' as LocaleCode, label: 'العربية', showGlobe: true },
+                  { key: 'en' as LocaleCode, label: 'English', showGlobe: false },
+                ] as const
+              ).map((opt) => {
+                const active = locale === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => handleLocaleChange(opt.key)}
+                    aria-pressed={active}
+                    className={`relative inline-flex items-center justify-center rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-colors duration-200 whitespace-nowrap ${
+                      active
+                        ? 'text-[var(--accent-gradient-fg)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="settings-locale-thumb"
+                        transition={{ type: 'spring', stiffness: 360, damping: 32, mass: 0.72 }}
+                        aria-hidden="true"
+                        className="absolute inset-0 z-0 rounded-full mindra-gradient-bg shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10 inline-flex items-center gap-1.5">
+                      {opt.showGlobe && <Globe className="h-3.5 w-3.5" />}
+                      <span>{opt.label}</span>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {/* Theme */}
-          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                {t('مظهر التطبيق', 'Appearance')}
-              </h3>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                {t(
-                  'أبيض هادئ أو أسود ليلي مريح للعين',
-                  'Crisp light mode or true black dark mode'
-                )}
-              </p>
-            </div>
+          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-[var(--text-primary)]">
+              {t('مظهر التطبيق', 'Appearance')}
+            </h3>
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-full ios-segment-track self-start sm:self-center">
-              <button
-                type="button"
-                onClick={() => handleThemeChange('light')}
-                aria-pressed={theme === 'light'}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
-                  theme === 'light'
-                    ? 'mindra-gradient-bg shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Sun className="h-3.5 w-3.5" />
-                <span>{t('فاتح', 'Light')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleThemeChange('dark')}
-                aria-pressed={theme === 'dark'}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
-                  theme === 'dark'
-                    ? 'mindra-gradient-bg shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Moon className="h-3.5 w-3.5" />
-                <span>{t('داكن', 'Dark')}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Week Start — All 7 Days in Spacious Pill Grid */}
-          <div className="p-4 sm:p-5 space-y-3.5">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                {t('بداية الأسبوع', 'Week starts on')}
-              </h3>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                {t(
-                  'اختر اليوم الذي يبدأ به أسبوعك في التقويم والإحصائيات',
-                  'Choose the first day of your week for calendars and stats'
-                )}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {weekdayOptions.map((opt) => {
-                const selected = weekStartsOn === opt.day;
+            <div className="relative inline-flex items-center p-1 rounded-full ios-segment-track self-start sm:self-center">
+              {(
+                [
+                  { key: 'light' as const, label: t('فاتح', 'Light'), icon: Sun },
+                  { key: 'dark' as const, label: t('داكن', 'Dark'), icon: Moon },
+                ] as const
+              ).map((opt) => {
+                const active = theme === opt.key;
+                const Icon = opt.icon;
                 return (
                   <button
-                    key={opt.day}
+                    key={opt.key}
                     type="button"
-                    onClick={() => handleWeekStartChange(opt.day)}
-                    aria-pressed={selected}
-                    className={`rounded-full px-4 py-2 min-h-[40px] text-xs sm:text-sm font-bold transition-all whitespace-nowrap active:scale-95 ${
-                      selected
-                        ? 'mindra-gradient-bg shadow-xs'
-                        : 'ios-segment-track text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    onClick={() => handleThemeChange(opt.key)}
+                    aria-pressed={active}
+                    className={`relative inline-flex items-center justify-center rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-colors duration-200 whitespace-nowrap ${
+                      active
+                        ? 'text-[var(--accent-gradient-fg)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {opt.label}
+                    {active && (
+                      <motion.span
+                        layoutId="settings-theme-thumb"
+                        transition={{ type: 'spring', stiffness: 360, damping: 32, mass: 0.72 }}
+                        aria-hidden="true"
+                        className="absolute inset-0 z-0 rounded-full mindra-gradient-bg shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10 inline-flex items-center gap-1.5">
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{opt.label}</span>
+                    </span>
                   </button>
                 );
               })}
@@ -403,15 +375,11 @@ export const SettingsPage: React.FC = () => {
             <h2 className="text-base font-extrabold text-[var(--text-primary)]">
               {t('المزامنة والتثبيت', 'Sync & Install')}
             </h2>
-            <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              {syncStatus.status === 'synced'
-                ? t('جميع السجلات متزامنة مع السحابة.', 'All records are synced to the cloud.')
-                : syncStatus.errorMessage ||
-                  t(
-                    'يمكنك إعادة مزامنة التعديلات المحفوظة يدويًا في أي وقت.',
-                    'You can manually sync pending edits anytime.'
-                  )}
-            </p>
+            {syncStatus.errorMessage && (
+              <p className="text-xs text-[var(--status-danger)] mt-0.5">
+                {syncStatus.errorMessage}
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -423,8 +391,28 @@ export const SettingsPage: React.FC = () => {
           </button>
         </div>
 
-        <div className="pt-2 border-t border-[var(--glass-border)]">
+        <div className="pt-2 border-t border-[var(--glass-border)] space-y-2.5">
           <PWAInstallButton />
+          {onShowGuide && user?.uid && (
+            <button
+              type="button"
+              onClick={() => {
+                requestNewUserGuideReplay(user.uid);
+                onShowGuide();
+              }}
+              className="w-full flex items-center justify-between gap-3 rounded-2xl ios-glass-subtle px-4 py-3 text-start hover:bg-[var(--bg-surface-subtle)] transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] shrink-0">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                <p className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
+                  {t('عرض دليل الاستخدام السريع', 'Show quick start guide')}
+                </p>
+              </div>
+              <RowChevron className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
+            </button>
+          )}
         </div>
       </section>
 
@@ -450,17 +438,9 @@ export const SettingsPage: React.FC = () => {
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] shrink-0">
                   <KeyRound className="h-4 w-4" />
                 </span>
-                <div>
-                  <p className="text-sm font-bold text-[var(--text-primary)]">
-                    {t('تغيير كلمة المرور', 'Change password')}
-                  </p>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    {t(
-                      'إرسال رابط إعادة تعيين كلمة المرور إلى بريدك',
-                      'Send a password reset link to your email'
-                    )}
-                  </p>
-                </div>
+                <p className="text-sm font-bold text-[var(--text-primary)]">
+                  {t('تغيير كلمة المرور', 'Change password')}
+                </p>
               </div>
               <RowChevron className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
             </button>
@@ -475,17 +455,9 @@ export const SettingsPage: React.FC = () => {
               <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] shrink-0">
                 <LogOut className="h-4 w-4" />
               </span>
-              <div>
-                <p className="text-sm font-bold text-[var(--text-primary)]">
-                  {t('تسجيل الخروج', 'Sign out')}
-                </p>
-                <p className="text-xs text-[var(--text-muted)]">
-                  {t(
-                    'الخروج من الجلسة الحالية على هذا الجهاز',
-                    'Sign out of your current session on this device'
-                  )}
-                </p>
-              </div>
+              <p className="text-sm font-bold text-[var(--text-primary)]">
+                {t('تسجيل الخروج', 'Sign out')}
+              </p>
             </div>
             <RowChevron className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
           </button>
@@ -499,17 +471,9 @@ export const SettingsPage: React.FC = () => {
               <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--status-danger-soft)] text-[var(--status-danger)] shrink-0">
                 <Trash2 className="h-4 w-4" />
               </span>
-              <div>
-                <p className="text-sm font-bold text-[var(--status-danger)]">
-                  {t('حذف الحساب والبيانات', 'Delete account & data')}
-                </p>
-                <p className="text-xs text-[var(--text-muted)]">
-                  {t(
-                    'إزالة جميع العادات واليوميات نهائيًا ولا يمكن التراجع عنه',
-                    'Permanently remove all habits and journal entries'
-                  )}
-                </p>
-              </div>
+              <p className="text-sm font-bold text-[var(--status-danger)]">
+                {t('حذف الحساب والبيانات', 'Delete account & data')}
+              </p>
             </div>
             <RowChevron className="h-4 w-4 text-[var(--status-danger)] shrink-0" />
           </button>
@@ -535,30 +499,71 @@ export const SettingsPage: React.FC = () => {
               </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="confirm-delete-input"
-                className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
-              >
-                {t(
-                  'اكتب كلمة «حذف» للتأكيد النهائي:',
-                  'Type "DELETE" to confirm permanently:'
-                )}
-              </label>
-              <input
-                id="confirm-delete-input"
-                type="text"
-                value={deleteConfirmText}
-                onChange={(e) => setDeleteConfirmText(e.target.value)}
-                placeholder={deleteKeyword}
-                className="w-full sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm"
-              />
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="confirm-delete-input"
+                  className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
+                >
+                  {t(
+                    'اكتب كلمة «حذف» للتأكيد النهائي:',
+                    'Type "DELETE" to confirm permanently:'
+                  )}
+                </label>
+                <input
+                  id="confirm-delete-input"
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => {
+                    setDeleteConfirmText(e.target.value);
+                    if (deleteError) setDeleteError(null);
+                  }}
+                  placeholder={deleteKeyword}
+                  className="w-full sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm"
+                />
+              </div>
+
+              {needsPasswordReauth && isPasswordProvider && (
+                <div>
+                  <label
+                    htmlFor="confirm-delete-password"
+                    className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
+                  >
+                    {t('كلمة المرور الحالية:', 'Current password:')}
+                  </label>
+                  <input
+                    id="confirm-delete-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={deletePassword}
+                    onChange={(e) => {
+                      setDeletePassword(e.target.value);
+                      if (deleteError) setDeleteError(null);
+                    }}
+                    placeholder="••••••••"
+                    className="w-full sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm"
+                  />
+                </div>
+              )}
+
+              {deleteError && (
+                <p
+                  role="alert"
+                  className="rounded-xl bg-[var(--bg-surface)] border border-[var(--status-danger)]/35 px-3.5 py-2 text-xs font-semibold text-[var(--status-danger)]"
+                >
+                  {deleteError}
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={deleteBusy || !isDeleteConfirmed}
+                disabled={
+                  deleteBusy ||
+                  !isDeleteConfirmed ||
+                  (needsPasswordReauth && isPasswordProvider && !deletePassword.trim())
+                }
                 onClick={() => void handleDeleteAccount()}
                 className="touch-target rounded-full bg-[var(--status-danger)] px-5 py-2 text-xs sm:text-sm font-semibold text-white disabled:opacity-45"
               >
@@ -572,6 +577,9 @@ export const SettingsPage: React.FC = () => {
                 onClick={() => {
                   setDeleteStepOpen(false);
                   setDeleteConfirmText('');
+                  setDeletePassword('');
+                  setNeedsPasswordReauth(false);
+                  setDeleteError(null);
                 }}
                 className="touch-target rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-5 py-2 text-xs sm:text-sm font-semibold"
               >

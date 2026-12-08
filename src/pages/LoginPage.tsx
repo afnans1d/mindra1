@@ -40,6 +40,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
     try {
       await signInWithGoogle();
     } catch (err) {
+      const code = (err as { code?: string } | null)?.code ?? '';
+      const raw = err instanceof Error ? err.message : String(err);
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        raw.includes('popup-closed-by-user') ||
+        raw.includes('cancelled-popup-request')
+      ) {
+        setError(
+          t(
+            'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية. يمكنك المحاولة مجددًا.',
+            'Sign-in window was closed before completing. You can try again.'
+          )
+        );
+        return;
+      }
       console.error('MINDRA LOGIN DIAGNOSTIC:', err);
       setError(toArabicErrorMessage(err));
     } finally {
@@ -150,16 +166,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
 
   if (needsEmailVerification && user) {
     return (
-      <div className="min-h-dvh flex items-center justify-center px-4 py-10">
-        <div className="w-full max-w-md rounded-[2rem] ios-glass-floating p-6 sm:p-8 text-center space-y-5">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]">
-            <MailCheck className="h-7 w-7" />
+      <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col justify-between px-5 pt-safe pb-safe">
+        <div className="w-full max-w-[400px] sm:max-w-md mx-auto my-auto rounded-[1.65rem] sm:rounded-[2rem] ios-glass-floating p-5 sm:p-7 text-center space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]">
+            <MailCheck className="h-6 w-6" />
           </div>
-          <div className="space-y-2">
-            <h1 className="text-xl font-bold text-[var(--text-primary)]">
+          <div className="space-y-1.5">
+            <h1 className="text-[18px] sm:text-xl font-extrabold text-[var(--text-primary)]">
               {t('تحقق من بريدك الإلكتروني', 'Verify your email')}
             </h1>
-            <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+            <p className="text-[13px] sm:text-sm text-[var(--text-secondary)] leading-relaxed">
               {t('أرسلنا رابط تأكيد إلى ', 'We sent a confirmation link to ')}
               <strong className="font-semibold" dir="ltr">
                 {user.email}
@@ -215,19 +231,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
             </button>
           </div>
         </div>
+        <AppFooter className="mt-4 pt-1 text-[10.5px]" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col text-[var(--text-primary)] px-safe pt-safe pb-safe sm:py-10">
-      <div className="w-full max-w-md mx-auto flex items-center justify-between mb-6">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col justify-between text-[var(--text-primary)] px-5 sm:px-6 pt-safe pb-safe sm:py-8">
+      <div className="w-full max-w-[400px] sm:max-w-md mx-auto flex items-center justify-between pb-2 sm:mb-4">
         <button
           type="button"
           onClick={onBackToWelcome}
-          className="touch-target inline-flex items-center gap-1.5 rounded-full ios-glass-subtle px-3.5 py-1.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          className="inline-flex h-9 items-center gap-1.5 rounded-full ios-glass-subtle px-3 text-xs sm:text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-95 transition-all"
         >
-          {isRtl ? <ArrowRight className="h-4 w-4" /> : <ArrowLeft className="h-4 w-4" />}
+          {isRtl ? <ArrowRight className="h-3.5 w-3.5" /> : <ArrowLeft className="h-3.5 w-3.5" />}
           <span>{t('العودة', 'Back')}</span>
         </button>
         <div className="flex items-center gap-2">
@@ -235,34 +252,27 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
             type="button"
             onClick={toggleLocale}
             aria-label={t('Switch to English', 'التبديل إلى العربية')}
-            className="flex h-9 w-9 items-center justify-center rounded-full ios-glass-subtle text-[11px] font-extrabold text-[var(--text-primary)]"
+            className="flex h-9 w-9 items-center justify-center rounded-full ios-glass-subtle text-[11px] font-extrabold text-[var(--text-primary)] active:scale-95 transition-transform"
           >
             {locale === 'ar' ? 'EN' : 'ع'}
           </button>
-          <MindraWordmark size="sm" />
+          <MindraWordmark
+            size="sm"
+            side={isRtl ? 'left' : 'right'}
+            quoteMotion={submitting ? 'fast' : 'none'}
+          />
         </div>
       </div>
 
-      <div className="w-full max-w-md mx-auto my-auto rounded-[2rem] ios-glass-floating p-6 sm:p-8">
-        <div className="mb-6">
-          <h1 className="text-xl sm:text-2xl font-bold text-[var(--text-primary)]">
+      <div className="w-full max-w-[400px] sm:max-w-md mx-auto my-auto rounded-[1.65rem] sm:rounded-[2rem] ios-glass-floating p-5 sm:p-7">
+        <div className="mb-4 sm:mb-5">
+          <h1 className="text-[18px] sm:text-2xl font-extrabold leading-tight tracking-tight text-[var(--text-primary)]">
             {mode === 'signin'
               ? t('تسجيل الدخول إلى MINDRA', 'Sign in to MINDRA')
               : mode === 'signup'
                 ? t('إنشاء حساب جديد', 'Create an account')
                 : t('استعادة كلمة المرور', 'Reset password')}
           </h1>
-          <p className="mt-1 text-sm text-[var(--text-secondary)]">
-            {mode === 'reset'
-              ? t(
-                  'أدخل بريدك الإلكتروني لإرسال رابط إعادة تعيين كلمة المرور.',
-                  'Enter your email to receive a password reset link.'
-                )
-              : t(
-                  'تُحفظ بياناتك بشكل خاص ومعزول لحسابك فقط.',
-                  'Your data is stored privately and isolated to your account.'
-                )}
-          </p>
         </div>
 
         {!firebaseReady && (
@@ -283,7 +293,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
               type="button"
               onClick={() => void handleGoogleSignIn()}
               disabled={submitting || !firebaseReady}
-              className="touch-target w-full flex items-center justify-center gap-3 rounded-2xl ios-glass-subtle px-4 py-3 text-sm font-semibold text-[var(--text-primary)] hover:opacity-90 transition-all disabled:opacity-50"
+              className="w-full h-11 flex items-center justify-center gap-2.5 rounded-full ios-glass-subtle px-4 text-[13px] sm:text-sm font-semibold text-[var(--text-primary)] hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
             >
               <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -306,7 +316,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
               <span>{t('المتابعة باستخدام Google', 'Continue with Google')}</span>
             </button>
 
-            <div className="my-5 flex items-center gap-3 text-xs text-[var(--text-muted)]">
+            <div className="my-3.5 sm:my-4 flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
               <span className="h-px flex-1 bg-[var(--border-hairline)]" />
               <span>{t('أو بالبريد الإلكتروني', 'or with email')}</span>
               <span className="h-px flex-1 bg-[var(--border-hairline)]" />
@@ -314,12 +324,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
           </>
         )}
 
-        <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-4">
+        <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3 sm:space-y-3.5">
           {mode === 'signup' && (
             <div>
               <label
                 htmlFor="auth-name"
-                className="block text-sm font-medium text-[var(--text-primary)] mb-1.5"
+                className="block text-xs sm:text-sm font-semibold text-[var(--text-primary)] mb-1"
               >
                 {t('الاسم', 'Name')}
               </label>
@@ -331,7 +341,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder={t('كيف تحب أن نرحب بك؟', 'How should we greet you?')}
-                className="w-full rounded-2xl ios-input px-3.5 py-2.5 text-sm text-[var(--text-primary)]"
+                className="w-full h-11 rounded-[14px] sm:rounded-2xl ios-input px-3.5 text-sm text-[var(--text-primary)]"
               />
             </div>
           )}
@@ -339,7 +349,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
           <div>
             <label
               htmlFor="auth-email"
-              className="block text-sm font-medium text-[var(--text-primary)] mb-1.5"
+              className="block text-xs sm:text-sm font-semibold text-[var(--text-primary)] mb-1"
             >
               {t('البريد الإلكتروني', 'Email')}
             </label>
@@ -352,16 +362,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@example.com"
-              className="w-full rounded-2xl ios-input px-3.5 py-2.5 text-sm text-left text-[var(--text-primary)]"
+              className="w-full h-11 rounded-[14px] sm:rounded-2xl ios-input px-3.5 text-sm text-left text-[var(--text-primary)]"
             />
           </div>
 
           {mode !== 'reset' && (
             <div>
-              <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center justify-between mb-1">
                 <label
                   htmlFor="auth-password"
-                  className="text-sm font-medium text-[var(--text-primary)]"
+                  className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]"
                 >
                   {t('كلمة المرور', 'Password')}
                 </label>
@@ -373,7 +383,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
                       setError(null);
                       setInfoMessage(null);
                     }}
-                    className="text-xs text-[var(--accent-primary)] hover:underline"
+                    className="text-[11.5px] text-[var(--accent-primary)] hover:underline"
                   >
                     {t('نسيت كلمة المرور؟', 'Forgot password?')}
                   </button>
@@ -389,7 +399,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className={`w-full rounded-2xl ios-input py-2.5 text-sm text-left text-[var(--text-primary)] ${
+                  className={`w-full h-11 rounded-[14px] sm:rounded-2xl ios-input text-sm text-left text-[var(--text-primary)] ${
                     isRtl ? 'pl-11 pr-3.5' : 'pr-11 pl-3.5'
                   }`}
                 />
@@ -429,7 +439,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
           <button
             type="submit"
             disabled={submitting || !firebaseReady}
-            className="touch-target w-full rounded-full mindra-gradient-bg px-5 py-3 text-sm font-semibold hover:opacity-90 transition-opacity disabled:opacity-50"
+            className="w-full h-11 rounded-full mindra-gradient-bg px-5 text-[13.5px] sm:text-sm font-bold hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
           >
             {submitting
               ? t('جارٍ المعالجة...', 'Processing...')
@@ -441,7 +451,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
           </button>
         </form>
 
-        <div className="mt-5 pt-4 border-t border-[var(--border-hairline)] text-center text-sm text-[var(--text-secondary)]">
+        <div className="mt-4 pt-3.5 border-t border-[var(--border-hairline)] text-center text-[12.5px] sm:text-sm">
           {mode === 'signin' ? (
             <button
               type="button"
@@ -450,9 +460,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
                 setError(null);
                 setInfoMessage(null);
               }}
-              className="text-[var(--accent-primary)] font-medium hover:underline"
+              className="group inline-flex flex-wrap items-center justify-center gap-1.5 cursor-pointer"
             >
-              {t('ليس لديك حساب؟ أنشئ حسابًا جديدًا', "Don't have an account? Sign up")}
+              <span className="text-[var(--text-muted)] font-medium">
+                {t('ليس لديك حساب؟', "Don't have an account?")}
+              </span>
+              <span className="text-[#007AFF] dark:text-[#0A84FF] font-bold group-hover:underline">
+                {t('أنشئ حسابًا جديدًا', 'Sign up')}
+              </span>
             </button>
           ) : (
             <button
@@ -462,14 +477,19 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
                 setError(null);
                 setInfoMessage(null);
               }}
-              className="text-[var(--accent-primary)] font-medium hover:underline"
+              className="group inline-flex flex-wrap items-center justify-center gap-1.5 cursor-pointer"
             >
-              {t('لديك حساب بالفعل؟ تسجيل الدخول', 'Already have an account? Sign in')}
+              <span className="text-[var(--text-muted)] font-medium">
+                {t('لديك حساب بالفعل؟', 'Already have an account?')}
+              </span>
+              <span className="text-[#007AFF] dark:text-[#0A84FF] font-bold group-hover:underline">
+                {t('تسجيل الدخول', 'Sign in')}
+              </span>
             </button>
           )}
         </div>
       </div>
-      <AppFooter className="mt-6 pt-2" />
+      <AppFooter className="mt-3 pt-1 text-[10.5px]" />
     </div>
   );
 };

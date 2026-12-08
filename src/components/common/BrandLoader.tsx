@@ -1,5 +1,5 @@
 import React from 'react';
-import { MINDRA_LOGO_SRC } from './MindraWordmark';
+import { MindraWordmark } from './MindraWordmark';
 
 interface BrandLoaderProps {
   label?: string;
@@ -12,8 +12,8 @@ export const BrandLoader: React.FC<BrandLoaderProps> = ({
   fullScreen = false,
   size = 'lg',
 }) => {
-  const imgSize =
-    size === 'sm' ? 'h-9 w-9' : size === 'md' ? 'h-14 w-14' : 'h-[72px] w-[72px] sm:h-20 sm:w-20';
+  const logoSize =
+    size === 'sm' ? 'h-8' : size === 'md' ? 'h-12' : 'h-16 sm:h-[72px]';
   const haloSize =
     size === 'sm' ? 'h-14 w-14' : size === 'md' ? 'h-20 w-20' : 'h-28 w-28 sm:h-32 sm:w-32';
 
@@ -34,11 +34,9 @@ export const BrandLoader: React.FC<BrandLoaderProps> = ({
               'radial-gradient(circle, var(--accent-primary-soft) 0%, transparent 70%)',
           }}
         />
-        <img
-          src={MINDRA_LOGO_SRC}
-          alt="MINDRA"
-          draggable={false}
-          className={`relative z-10 ${imgSize} object-contain mindra-logo-img mindra-logo-spinning select-none`}
+        <MindraWordmark
+          quoteMotion="fast"
+          className={`relative z-10 ${logoSize}`}
         />
       </div>
       {label && (

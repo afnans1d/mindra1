@@ -92,3 +92,34 @@ export function removeUserStoreKey(uid: string, key: string): void {
     // Ignore
   }
 }
+
+function permanentTourKey(uid: string): string {
+  return `mindra_guide_seen_once:${uid}`;
+}
+
+export function hasSeenTourOnce(uid: string): boolean {
+  if (typeof window === 'undefined' || !uid) return true;
+  try {
+    return window.localStorage.getItem(permanentTourKey(uid)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markTourSeenOnce(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.setItem(permanentTourKey(uid), '1');
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+}
+
+export function clearTourSeenOnce(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.removeItem(permanentTourKey(uid));
+  } catch {
+    // Ignore
+  }
+}

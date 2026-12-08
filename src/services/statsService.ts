@@ -11,8 +11,6 @@ import {
   calculateHabitAdherence,
   calculateHabitStreak,
   calculateMonthlyGoalsSummary,
-  isHabitActiveOnDate,
-  isHabitScheduledForMatrixCell,
 } from '../lib/habitSchedule';
 import type { MonthlyGoal, MonthlyGoalsSummary } from '../types/goals';
 import type { Habit, HabitEntry } from '../types/habit';
@@ -27,6 +25,22 @@ export interface DailyTrendPoint {
   rate: number | null;
   completedCount: number;
   dueCount: number;
+}
+
+export interface WellnessTrendPoint {
+  dateKey: string;
+  label: string;
+  mood: number | null;
+  energy: number | null;
+  stress: number | null;
+}
+
+export interface OverviewTrendPoint {
+  dateKey: string;
+  label: string;
+  positive: number | null;
+  negative: number | null;
+  mood: number | null;
 }
 
 export interface HabitStatItem {
@@ -53,9 +67,13 @@ export interface ComputedStatsReport {
   adherenceDelta: number | null;
   positiveAdherence: number | null;
   negativeAdherence: number | null;
+  positiveLoggedDays: number;
+  negativeLoggedDays: number;
   totalCompletions: number;
   totalDue: number;
   dailyTrend: DailyTrendPoint[];
+  overviewTrend: OverviewTrendPoint[];
+  wellnessTrend: WellnessTrendPoint[];
   habitBreakdown: HabitStatItem[];
   bestHabit: HabitStatItem | null;
   needsAttentionHabits: HabitStatItem[];
@@ -252,41 +270,99 @@ export function computeStatsReport(params: {
       ? currentAgg.rate - prevAgg.rate
       : null;
 
-  // Daily trend points across readable window (up to max(todayKey, latest logged in range))
+  // Trend points cover strictly the selected period and ONLY count explicitly logged entries
   let latestLoggedTrend = todayKey;
   for (const entry of entryMap.values()) {
-    if (entry.dateKey >= startDateKey && entry.dateKey <= endDateKey && entry.dateKey > latestLoggedTrend) {
+    if (
+      entry.dateKey >= startDateKey &&
+      entry.dateKey <= endDateKey &&
+      entry.dateKey > latestLoggedTrend
+    ) {
       latestLoggedTrend = entry.dateKey;
     }
   }
+  const metricByDate = new Map<string, DailyMetric>();
+  for (const m of params.dailyMetrics) {
+    metricByDate.set(m.dateKey, m);
+    if (
+      (m.mood || m.energyLevel || m.stressLevel) &&
+      m.dateKey >= startDateKey &&
+      m.dateKey <= endDateKey &&
+      m.dateKey > latestLoggedTrend
+    ) {
+      latestLoggedTrend = m.dateKey;
+    }
+  }
+
+  const trendStart = startDateKey;
   const trendEnd = endDateKey < latestLoggedTrend ? endDateKey : latestLoggedTrend;
-  const trendStart =
-    params.period === 'day'
-      ? addDays(todayKey, -6)
-      : params.period === 'year'
-        ? addDays(trendEnd, -29)
-        : startDateKey;
+
   const dailyTrend: DailyTrendPoint[] = [];
+  const overviewTrend: OverviewTrendPoint[] = [];
+  const wellnessTrend: WellnessTrendPoint[] = [];
+  let positiveLoggedDays = 0;
+  let negativeLoggedDays = 0;
+
   let cursor = trendStart;
   while (cursor <= trendEnd) {
-    let dueCount = 0;
-    let completedUnits = 0;
-    for (const habit of activeHabits) {
-      if (!isHabitActiveOnDate(habit, cursor, entryMap)) continue;
-      if (!isHabitScheduledForMatrixCell(habit, cursor)) continue;
+    let posLogged = 0;
+    let posCompleted = 0;
+    for (const habit of positiveHabits) {
       const entry = entryMap.get(`${habit.id}_${cursor}`);
-      if (entry?.status === 'skipped') continue;
-      dueCount += 1;
-      if (entry?.status === 'done') completedUnits += 1;
-      else if (entry?.status === 'half') completedUnits += 0.5;
+      if (!entry || entry.status === 'skipped') continue;
+      posLogged += 1;
+      if (entry.status === 'done') posCompleted += 1;
+      else if (entry.status === 'half') posCompleted += 0.5;
     }
+
+    let negLogged = 0;
+    let negCompleted = 0;
+    for (const habit of negativeHabits) {
+      const entry = entryMap.get(`${habit.id}_${cursor}`);
+      if (!entry || entry.status === 'skipped') continue;
+      negLogged += 1;
+      if (entry.status === 'done') negCompleted += 1;
+      else if (entry.status === 'half') negCompleted += 0.5;
+    }
+
+    if (posLogged > 0) positiveLoggedDays += 1;
+    if (negLogged > 0) negativeLoggedDays += 1;
+
+    const dueCount = posLogged + negLogged;
+    const completedUnits = posCompleted + negCompleted;
+    const label = formatArabicShortDate(cursor, locale);
+    const metric = metricByDate.get(cursor);
+    const moodScore = metric?.mood ? MOOD_SCORES[metric.mood] : null;
+    const energyScore = metric?.energyLevel ? ENERGY_SCORES[metric.energyLevel] : null;
+    const stressScore = metric?.stressLevel ? STRESS_SCORES[metric.stressLevel] : null;
+
+    const positiveRate = posLogged > 0 ? Math.round((posCompleted / posLogged) * 100) : null;
+    const negativeRate = negLogged > 0 ? Math.round((negCompleted / negLogged) * 100) : null;
+
     dailyTrend.push({
       dateKey: cursor,
-      label: formatArabicShortDate(cursor, locale),
+      label,
       rate: dueCount > 0 ? Math.round((completedUnits / dueCount) * 100) : null,
       completedCount: Math.round(completedUnits * 10) / 10,
       dueCount,
     });
+
+    overviewTrend.push({
+      dateKey: cursor,
+      label,
+      positive: positiveRate,
+      negative: negativeRate,
+      mood: moodScore,
+    });
+
+    wellnessTrend.push({
+      dateKey: cursor,
+      label,
+      mood: moodScore,
+      energy: energyScore,
+      stress: stressScore,
+    });
+
     cursor = addDays(cursor, 1);
   }
 
@@ -376,7 +452,20 @@ export function computeStatsReport(params: {
     moodCount >= 1 && moodBreakdown.length > 0 ? moodBreakdown[0].label : null;
 
   const currentMonthKey = todayKey.slice(0, 7);
-  const goalsSummary = calculateMonthlyGoalsSummary(params.monthlyGoals, currentMonthKey);
+  const goalsSummary =
+    params.period === 'year'
+      ? (() => {
+          const yearPrefix = `${todayKey.slice(0, 4)}-`;
+          const scoped = params.monthlyGoals.filter((g) => g.monthKey.startsWith(yearPrefix));
+          const total = scoped.length;
+          const completed = scoped.filter((g) => g.completed).length;
+          return {
+            total,
+            completed,
+            percentage: total > 0 ? Math.round((completed / total) * 100) : null,
+          };
+        })()
+      : calculateMonthlyGoalsSummary(params.monthlyGoals, currentMonthKey);
 
   return {
     period: params.period,
@@ -387,9 +476,13 @@ export function computeStatsReport(params: {
     adherenceDelta,
     positiveAdherence: positiveAgg.rate,
     negativeAdherence: negativeAgg.rate,
+    positiveLoggedDays,
+    negativeLoggedDays,
     totalCompletions: currentAgg.completed,
     totalDue: currentAgg.due,
     dailyTrend,
+    overviewTrend,
+    wellnessTrend,
     habitBreakdown,
     bestHabit,
     needsAttentionHabits,

@@ -1,6 +1,8 @@
 import {
   createUserWithEmailAndPassword,
   deleteUser,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -12,6 +14,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -26,7 +29,11 @@ import {
 import { auth, db, ensureFirestoreOnline, googleProvider } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreError';
 import { DEFAULT_COLOR_THEME, isValidColorThemeId } from '../lib/themePalettes';
-import { clearUserLocalStore } from '../lib/sync/offlineStore';
+import {
+  clearTourSeenOnce,
+  clearUserLocalStore,
+  setActiveStorageUid,
+} from '../lib/sync/offlineStore';
 import type { UserPreferences, UserProfile } from '../types/user';
 
 const DEFAULT_PREFERENCES: UserPreferences = {
@@ -97,7 +104,12 @@ export async function signOutUser(uid?: string): Promise<void> {
   }
 }
 
-export async function ensureUserProfile(user: User): Promise<UserProfile> {
+export interface EnsureUserProfileResult {
+  profile: UserProfile;
+  isNewAccount: boolean;
+}
+
+export async function ensureUserProfile(user: User): Promise<EnsureUserProfileResult> {
   if (!db) {
     throw new Error('قاعدة البيانات غير مهيأة بعد.');
   }
@@ -163,13 +175,16 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
     }
 
     return {
-      uid: user.uid,
-      displayName: nextDisplayName,
-      email: nextEmail,
-      photoURL: nextPhotoURL,
-      preferences: prefs,
-      createdAt: timestampToIso(data.createdAt),
-      updatedAt: timestampToIso(data.updatedAt),
+      profile: {
+        uid: user.uid,
+        displayName: nextDisplayName,
+        email: nextEmail,
+        photoURL: nextPhotoURL,
+        preferences: prefs,
+        createdAt: timestampToIso(data.createdAt),
+        updatedAt: timestampToIso(data.updatedAt),
+      },
+      isNewAccount: false,
     };
   }
 
@@ -183,7 +198,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
   };
 
   if (!user.emailVerified) {
-    return fallbackProfile;
+    return { profile: fallbackProfile, isNewAccount: false };
   }
 
   try {
@@ -200,7 +215,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  return fallbackProfile;
+  return { profile: fallbackProfile, isNewAccount: true };
 }
 
 export async function updateUserDisplayName(user: User, displayName: string): Promise<string> {
@@ -239,48 +254,110 @@ export async function updateUserPreferences(
   }
 }
 
+const RECENT_LOGIN_WINDOW_MS = 4 * 60 * 1000;
+
+function getAuthErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    return String((error as { code?: unknown }).code || '');
+  }
+  return '';
+}
+
+function isSessionLikelyStaleForDelete(user: User): boolean {
+  const lastSignInMs = user.metadata.lastSignInTime
+    ? Date.parse(user.metadata.lastSignInTime)
+    : 0;
+  if (!lastSignInMs || Number.isNaN(lastSignInMs)) return true;
+  return Date.now() - lastSignInMs > RECENT_LOGIN_WINDOW_MS;
+}
+
 /**
- * Deletes known user subcollections from Firestore in client batches (Spark-compatible, no Cloud Functions)
- * and then deletes the Firebase Auth account.
+ * Deletes all user data from Firestore in client batches (Spark-compatible, no Cloud Functions),
+ * clears all local storage and one-time onboarding flags, deletes the Firebase Auth account when
+ * allowed by session freshness (without popping up a Google account chooser), and signs out cleanly.
+ *
+ * For Email/Password accounts whose session is stale, requests password re-auth BEFORE wiping
+ * Firestore data so `deleteUser` succeeds and the exact email can be re-registered immediately.
  */
-export async function deleteUserAccountAndData(user: User): Promise<void> {
-  if (!db) {
-    await deleteUser(user);
-    return;
+export async function deleteUserAccountAndData(user: User, password?: string): Promise<void> {
+  let activeUser = auth?.currentUser ?? user;
+  const hasPassword = activeUser.providerData.some((p) => p.providerId === 'password');
+  const hasGoogle = activeUser.providerData.some((p) => p.providerId === 'google.com');
+
+  if (password && hasPassword && activeUser.email) {
+    const credential = EmailAuthProvider.credential(activeUser.email, password);
+    const res = await reauthenticateWithCredential(activeUser, credential);
+    activeUser = res.user;
+  } else if (hasPassword && !hasGoogle && isSessionLikelyStaleForDelete(activeUser)) {
+    const err = new Error('auth/requires-recent-login') as Error & { code: string };
+    err.code = 'auth/requires-recent-login';
+    throw err;
   }
 
-  const uid = user.uid;
-  const subcollections = ['habitEntries', 'habits', 'notes', 'dailyMetrics', 'monthlyGoals'] as const;
+  const uid = activeUser.uid;
 
-  for (const colName of subcollections) {
-    const colPath = `users/${uid}/${colName}`;
-    try {
-      const snap = await getDocs(
-        query(collection(db, 'users', uid, colName), where('userId', '==', uid))
-      );
-      const docs = snap.docs;
-      // Batch in chunks of 400 to respect Firestore 500-op batch limit
-      for (let i = 0; i < docs.length; i += 400) {
-        const batch = writeBatch(db);
-        const chunk = docs.slice(i, i + 400);
-        for (const d of chunk) {
-          batch.delete(d.ref);
+  if (db && activeUser.emailVerified) {
+    await ensureFirestoreOnline();
+    const subcollections = [
+      'habitEntries',
+      'habits',
+      'notes',
+      'dailyMetrics',
+      'monthlyGoals',
+    ] as const;
+
+    for (const colName of subcollections) {
+      const colPath = `users/${uid}/${colName}`;
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'users', uid, colName), where('userId', '==', uid))
+        );
+        const docs = snap.docs;
+        for (let i = 0; i < docs.length; i += 400) {
+          const batch = writeBatch(db);
+          const chunk = docs.slice(i, i + 400);
+          for (const d of chunk) {
+            batch.delete(d.ref);
+          }
+          await batch.commit();
         }
-        await batch.commit();
+      } catch (error) {
+        const code = getAuthErrorCode(error).toLowerCase();
+        if (code !== 'not-found') {
+          handleFirestoreError(error, OperationType.DELETE, colPath);
+        }
       }
+    }
+
+    try {
+      await deleteDoc(doc(db, 'users', uid));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, colPath);
+      const code = getAuthErrorCode(error).toLowerCase();
+      if (code !== 'not-found') {
+        handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+      }
     }
   }
 
   try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'users', uid));
-    await batch.commit();
+    await deleteUser(activeUser);
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+    const code = getAuthErrorCode(error);
+    // For Google-only accounts on an older session, skip popping up a Google account chooser:
+    // all Firestore data, user profile doc, and local caches are already wiped above, so signing
+    // out immediately ends the session and any future Google login creates a fresh profile cleanly.
+    if (!(code === 'auth/requires-recent-login' && hasGoogle && !hasPassword)) {
+      throw error;
+    }
   }
 
   clearUserLocalStore(uid);
-  await deleteUser(user);
+  clearTourSeenOnce(uid);
+  setActiveStorageUid(null);
+
+  if (auth) {
+    await signOut(auth).catch(() => {
+      // User already deleted on server; ignore redundant local signOut errors
+    });
+  }
 }

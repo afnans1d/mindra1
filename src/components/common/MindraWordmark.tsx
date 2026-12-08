@@ -1,11 +1,18 @@
 import React from 'react';
 
-export const MINDRA_LOGO_SRC =
-  '/assets/aistudio/Monochrome_Infinity_Flower_Emblem_8a267bbf.png';
+export const MINDRA_LOGO_SRC = '/assets/mindra-logo-full.png';
+export const MINDRA_LOGO_LEFT_SRC = '/assets/mindra-logo-full-left.png';
+
+export type MindraQuoteMotion = 'none' | 'ambient' | 'fast';
+export type MindraLogoSide = 'left' | 'right';
 
 interface MindraWordmarkProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  /** @deprecated Logo no longer spins; triggers lively quote-mark Spring color cycle instead. */
   spinning?: boolean;
+  quoteMotion?: MindraQuoteMotion;
+  /** Physical placement side to select comma direction ('right' default in RTL, 'left' default in LTR). */
+  side?: MindraLogoSide;
   settleKey?: string | number;
   className?: string;
 }
@@ -13,37 +20,40 @@ interface MindraWordmarkProps {
 export const MindraWordmark: React.FC<MindraWordmarkProps> = ({
   size = 'md',
   spinning = false,
-  settleKey,
+  quoteMotion,
+  side,
   className = '',
 }) => {
   const logoSize =
     size === 'xl'
-      ? 'h-16 w-16'
+      ? 'h-14'
       : size === 'lg'
-        ? 'h-12 w-12'
+        ? 'h-10'
         : size === 'sm'
-          ? 'h-8 w-8'
+          ? 'h-6'
           : size === 'xs'
-            ? 'h-6 w-6'
-            : 'h-9 w-9';
+            ? 'h-5'
+            : 'h-7';
 
-  const motionClass = spinning
-    ? 'mindra-logo-spinning'
-    : settleKey !== undefined
-      ? 'mindra-logo-settle'
-      : '';
+  const resolvedMotion: MindraQuoteMotion =
+    quoteMotion ?? (spinning ? 'fast' : 'none');
+
+  const quoteAnimClass =
+    resolvedMotion === 'fast'
+      ? 'mindra-logo-quote-fast'
+      : resolvedMotion === 'ambient'
+        ? 'mindra-logo-quote-ambient'
+        : '';
 
   return (
     <span
-      className={`inline-flex items-center justify-center select-none whitespace-nowrap shrink-0 ${className}`}
+      role="img"
+      aria-label="MINDRA"
+      data-logo-side={side}
+      className={`mindra-logo-mark relative inline-block aspect-[660/456] shrink-0 select-none text-[var(--text-primary)] ${logoSize} ${className}`}
     >
-      <img
-        key={settleKey}
-        src={MINDRA_LOGO_SRC}
-        alt="MINDRA"
-        draggable={false}
-        className={`${logoSize} object-contain shrink-0 mindra-logo-img ${motionClass}`}
-      />
+      <span aria-hidden="true" className="mindra-logo-body" />
+      <span aria-hidden="true" className={`mindra-logo-quote ${quoteAnimClass}`} />
     </span>
   );
 };

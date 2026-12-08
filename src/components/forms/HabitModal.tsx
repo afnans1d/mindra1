@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Check, X } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useLocale } from '../../contexts/LocaleContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { getOrderedWeekdays } from '../../lib/dateUtils';
-import { getLiquidGlassOrbStyle } from '../../lib/liquidGlass';
 import { PASTEL_COLOR_LIST } from '../../lib/pastelPalette';
 import type {
   Habit,
@@ -124,22 +124,6 @@ export const HabitModal: React.FC<HabitModalProps> = ({
     }
   };
 
-  const frequencyCaption =
-    values.frequencyType === 'daily'
-      ? t(
-          'عادة يومية — كل يوم تنجزه يرفع سلسلتك ونسبة التزامك.',
-          'Daily habit — every completed day grows your streak and consistency.'
-        )
-      : values.frequencyType === 'weekly_target'
-        ? t(
-            `مرتان أو أكثر بالأسبوع (${values.weeklyTarget} أيام) — مرونة كاملة دون إحباط.`,
-            `Flexible weekly goal (${values.weeklyTarget}× per week) without penalizing specific days.`
-          )
-        : t(
-            'حسب احتياجك — الأيام غير المختارة تُعامل كأيام راحة ولا تُحسب إخفاقًا.',
-            'Custom days — unselected days count as rest days, never missed.'
-          );
-
   const knobTransform = isRtl
     ? values.isMain
       ? '-translate-x-[22px]'
@@ -158,9 +142,9 @@ export const HabitModal: React.FC<HabitModalProps> = ({
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="w-full max-w-[420px] sm:max-w-[480px] max-h-[82dvh] sm:max-h-[86dvh] flex flex-col overflow-hidden rounded-[2rem] ios-glass-floating">
+      <div className="w-full max-w-[420px] sm:max-w-[480px] max-h-[82dvh] sm:max-h-[86dvh] flex flex-col overflow-hidden rounded-[2rem] bg-white dark:bg-[#161618] ring-1 ring-black/[0.06] dark:ring-white/10 shadow-[0_24px_64px_rgba(0,0,0,0.16)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.68)]">
         {/* Compact Sticky Header */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 pt-4 pb-3 border-b border-[var(--glass-border)] shrink-0">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 pt-4 pb-3 bg-white dark:bg-[#161618] border-b border-black/[0.05] dark:border-white/[0.08] shrink-0">
           <h2
             id="habit-modal-title"
             className="text-base sm:text-lg font-extrabold text-[var(--text-primary)]"
@@ -174,7 +158,7 @@ export const HabitModal: React.FC<HabitModalProps> = ({
             onClick={onClose}
             disabled={submitting}
             aria-label={t('إغلاق النافذة', 'Close modal')}
-            className="flex h-9 w-9 items-center justify-center rounded-full ios-glass-subtle text-[var(--accent-primary)] hover:scale-105 transition-transform shrink-0"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#F5F5F5] dark:bg-white/[0.08] text-[var(--accent-primary)] hover:scale-105 transition-transform shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -183,7 +167,7 @@ export const HabitModal: React.FC<HabitModalProps> = ({
         {/* Scrollable Body */}
         <form
           onSubmit={(e) => void handleSubmit(e)}
-          className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4"
+          className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 bg-white dark:bg-[#161618]"
         >
           {/* Habit Name */}
           <div>
@@ -214,29 +198,37 @@ export const HabitModal: React.FC<HabitModalProps> = ({
             <span className="block text-xs sm:text-sm font-bold text-[var(--text-primary)] mb-1.5">
               {t('نوع العادة', 'Habit type')}
             </span>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-full ios-segment-track">
-              <button
-                type="button"
-                onClick={() => setValues((p) => ({ ...p, type: 'positive' }))}
-                className={`min-h-[38px] rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-bold transition-all whitespace-nowrap truncate ${
-                  values.type === 'positive'
-                    ? 'mindra-positive-gradient shadow-sm'
-                    : 'text-[var(--accent-primary)] hover:bg-[var(--bg-surface-subtle)]'
-                }`}
-              >
-                {t('عادة إيجابية (بناء)', 'Positive (Build)')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setValues((p) => ({ ...p, type: 'negative' }))}
-                className={`min-h-[38px] rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-bold transition-all whitespace-nowrap truncate ${
-                  values.type === 'negative'
-                    ? 'mindra-negative-gradient shadow-sm'
-                    : 'text-[var(--accent-pink)] hover:bg-[var(--bg-surface-subtle)]'
-                }`}
-              >
-                {t('عادة سلبية (مراقبة)', 'Negative (Track)')}
-              </button>
+            <div className="relative grid grid-cols-2 p-1 rounded-full ios-segment-track">
+              {(
+                [
+                  { value: 'positive' as HabitType, label: t('إيجابية', 'Positive') },
+                  { value: 'negative' as HabitType, label: t('سلبية', 'Negative') },
+                ] as const
+              ).map((opt) => {
+                const active = values.type === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setValues((p) => ({ ...p, type: opt.value }))}
+                    className={`relative min-h-[38px] rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-bold transition-colors duration-200 whitespace-nowrap truncate ${
+                      active
+                        ? 'text-[var(--accent-gradient-fg)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="habit-modal-type-thumb"
+                        transition={{ type: 'spring', stiffness: 360, damping: 32, mass: 0.72 }}
+                        aria-hidden="true"
+                        className="absolute inset-0 z-0 rounded-full mindra-gradient-bg shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{opt.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -245,39 +237,46 @@ export const HabitModal: React.FC<HabitModalProps> = ({
             <span className="block text-xs sm:text-sm font-bold text-[var(--text-primary)] mb-1.5">
               {t('تكرار العادة', 'Frequency')}
             </span>
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-full ios-segment-track">
+            <div className="relative grid grid-cols-3 p-1 rounded-full ios-segment-track">
               {(
                 [
                   { value: 'daily', label: t('يوميًا', 'Daily') },
-                  { value: 'weekly_target', label: t('مرتين بالأسبوع', 'Weekly goal') },
-                  { value: 'specific_days', label: t('حسب احتياجك', 'Custom days') },
+                  { value: 'weekly_target', label: t('أسبوعيًا', 'Weekly') },
+                  { value: 'specific_days', label: t('أيام محددة', 'Custom') },
                 ] as Array<{ value: HabitFrequencyType; label: string }>
-              ).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() =>
-                    setValues((p) => ({
-                      ...p,
-                      frequencyType: opt.value,
-                      weeklyTarget:
-                        opt.value === 'weekly_target' ? p.weeklyTarget || 2 : p.weeklyTarget,
-                    }))
-                  }
-                  className={`min-h-[36px] rounded-full px-1.5 py-1.5 text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap truncate ${
-                    values.frequencyType === opt.value
-                      ? 'mindra-gradient-bg shadow-sm'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+              ).map((opt) => {
+                const active = values.frequencyType === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() =>
+                      setValues((p) => ({
+                        ...p,
+                        frequencyType: opt.value,
+                        weeklyTarget:
+                          opt.value === 'weekly_target' ? p.weeklyTarget || 2 : p.weeklyTarget,
+                      }))
+                    }
+                    className={`relative min-h-[36px] rounded-full px-1.5 py-1.5 text-[11px] sm:text-xs font-bold transition-colors duration-200 whitespace-nowrap truncate ${
+                      active
+                        ? 'text-[var(--accent-gradient-fg)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="habit-modal-freq-thumb"
+                        transition={{ type: 'spring', stiffness: 360, damping: 32, mass: 0.72 }}
+                        aria-hidden="true"
+                        className="absolute inset-0 z-0 rounded-full mindra-gradient-bg shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{opt.label}</span>
+                  </button>
+                );
+              })}
             </div>
-
-            <p className="mt-2 text-[11px] sm:text-xs text-[var(--text-secondary)] leading-relaxed">
-              {frequencyCaption}
-            </p>
 
             {values.frequencyType === 'specific_days' && (
               <div className="mt-2.5 grid grid-cols-7 gap-1">
@@ -345,23 +344,21 @@ export const HabitModal: React.FC<HabitModalProps> = ({
                     aria-label={colorLabel}
                     aria-pressed={active}
                     title={colorLabel}
-                    className={`relative flex h-10 w-10 items-center justify-center rounded-full transition-transform duration-200 ${
-                      active ? 'scale-110' : 'hover:scale-105 active:scale-95'
+                    className={`relative flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
+                      active ? 'scale-105' : 'hover:scale-105 active:scale-95'
                     }`}
-                    style={getLiquidGlassOrbStyle({
-                      lightHex: c.bgHex,
-                      swatchHex: c.swatchHex,
-                      selected: active,
-                      isDark,
-                      selectedIconHex: c.contrastTextHex,
-                      solidIdleInDark: true,
-                    })}
+                    style={{
+                      backgroundColor: c.swatchHex,
+                      boxShadow: active
+                        ? `0 0 0 2px ${isDark ? '#161618' : '#FFFFFF'}, 0 0 0 4px ${c.swatchHex}, 0 4px 12px ${c.swatchHex}55`
+                        : 'inset 0 0 0 1px rgba(0, 0, 0, 0.08)',
+                    }}
                   >
                     {active && (
                       <Check
                         className="h-4 w-4 sm:h-[18px] sm:w-[18px]"
                         style={{ color: c.contrastTextHex }}
-                        strokeWidth={2.75}
+                        strokeWidth={3}
                       />
                     )}
                   </button>

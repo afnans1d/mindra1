@@ -5,6 +5,7 @@ import {
   enableNetwork,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
 interface FirebaseAppletConfigFile {
@@ -24,12 +25,17 @@ const configModules = import.meta.glob('../../firebase-applet-config.json', {
 }) as Record<string, FirebaseAppletConfigFile>;
 const fileConfig: FirebaseAppletConfigFile = Object.values(configModules)[0] ?? {};
 
+const resolvedProjectId =
+  fileConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '';
+
 const rawDatabaseId =
   fileConfig.firestoreDatabaseId || import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '';
 const normalizedDatabaseId =
   rawDatabaseId && rawDatabaseId !== 'default' && rawDatabaseId !== '(default)'
     ? rawDatabaseId
-    : '';
+    : resolvedProjectId === 'mindra-490a6'
+      ? 'ai-studio-e4d41b65-50be-4a43-bb17-5d3c4f4bae01'
+      : '';
 
 const measurementId =
   fileConfig.measurementId || import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || '';
@@ -37,7 +43,7 @@ const measurementId =
 const firebaseConfig = {
   apiKey: fileConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
   authDomain: fileConfig.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
-  projectId: fileConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
+  projectId: resolvedProjectId,
   storageBucket: fileConfig.storageBucket || import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   messagingSenderId:
     fileConfig.messagingSenderId || import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
@@ -61,12 +67,20 @@ let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
 let googleProviderInstance: GoogleAuthProvider | null = null;
 
+function createFirestoreInstance(app: FirebaseApp, databaseId: string): Firestore {
+  try {
+    return databaseId
+      ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, databaseId)
+      : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+  } catch {
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+}
+
 if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   authInstance = getAuth(appInstance);
-  dbInstance = firebaseConfig.firestoreDatabaseId
-    ? getFirestore(appInstance, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(appInstance);
+  dbInstance = createFirestoreInstance(appInstance, firebaseConfig.firestoreDatabaseId);
 
   googleProviderInstance = new GoogleAuthProvider();
   googleProviderInstance.setCustomParameters({ prompt: 'select_account' });
@@ -88,16 +102,31 @@ export async function ensureFirestoreOnline(): Promise<void> {
 
 export async function testFirestoreConnection(): Promise<'online' | 'offline' | 'unconfigured'> {
   if (!dbInstance) return 'unconfigured';
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'offline';
+  }
+
   const checkOnce = async (): Promise<'online' | 'offline'> => {
     try {
       await getDocFromServer(doc(dbInstance!, 'test', 'connection'));
       return 'online';
     } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code).toLowerCase()
+          : '';
+      if (
+        code === 'permission-denied' ||
+        code === 'not-found' ||
+        code === 'unauthenticated' ||
+        code === 'failed-precondition'
+      ) {
+        return 'online';
+      }
       const msg = error instanceof Error ? error.message.toLowerCase() : '';
-      if (msg.includes('client is offline') || msg.includes('unavailable')) {
+      if (msg.includes('client is offline') || code === 'unavailable' || msg.includes('unavailable')) {
         return 'offline';
       }
-      // Permission denied on /test/connection confirms the client reached Firestore online.
       return 'online';
     }
   };
@@ -106,6 +135,8 @@ export async function testFirestoreConnection(): Promise<'online' | 'offline' | 
   if (firstAttempt === 'online') return 'online';
 
   await ensureFirestoreOnline();
+  await new Promise((resolve) => setTimeout(resolve, 900));
+
   const secondAttempt = await checkOnce();
   if (secondAttempt === 'offline') {
     console.error('يرجى التحقق من إعدادات Firebase واتصال الشبكة.');

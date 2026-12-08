@@ -77,12 +77,20 @@ export const CircularRing: React.FC<CircularRingProps> = ({
           />
         )}
       </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-        <span className="text-xl font-extrabold tabular-nums tracking-tight text-[var(--text-primary)] leading-none">
-          {value === null ? '0%' : `${safeVal}%`}
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-1.5">
+        <span
+          className={`tabular-nums tracking-[-0.02em] text-[var(--text-primary)] leading-none ${
+            size <= 64
+              ? 'text-[12.5px] font-bold'
+              : size <= 88
+                ? 'text-[15.5px] font-bold'
+                : 'text-[19px] font-bold'
+          }`}
+        >
+          {value === null ? '—' : `${safeVal}%`}
         </span>
         {sublabel && (
-          <span className="mt-1 text-[11px] text-[var(--text-muted)] leading-tight">
+          <span className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-tight">
             {sublabel}
           </span>
         )}

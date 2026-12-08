@@ -1,9 +1,8 @@
 import React from 'react';
 import {
   BarChart2,
+  CalendarDays,
   CloudOff,
-  FileEdit,
-  Layers,
   Moon,
   RefreshCw,
   Settings,
@@ -14,9 +13,9 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../hooks/useAuth';
 import type { SyncStatus } from '../../types/user';
 import { AppFooter } from '../common/AppFooter';
-import { MINDRA_LOGO_SRC, MindraWordmark } from '../common/MindraWordmark';
+import { MindraWordmark } from '../common/MindraWordmark';
 
-export type AppRouteKey = 'dashboard' | 'stats' | 'journal' | 'habits' | 'settings';
+export type AppRouteKey = 'dashboard' | 'stats' | 'calendar' | 'settings';
 
 interface AppShellProps {
   activeRoute: AppRouteKey;
@@ -46,16 +45,10 @@ const NAV_ITEMS: Array<{
     icon: BarChart2,
   },
   {
-    key: 'journal',
-    labelAr: 'الملاحظات',
-    labelEn: 'Journal',
-    icon: FileEdit,
-  },
-  {
-    key: 'habits',
-    labelAr: 'العادات',
-    labelEn: 'Habits',
-    icon: Layers,
+    key: 'calendar',
+    labelAr: 'التقويم',
+    labelEn: 'Calendar',
+    icon: CalendarDays,
   },
   {
     key: 'settings',
@@ -108,16 +101,13 @@ export const AppShell: React.FC<AppShellProps> = ({
     if (item.useBrandLogo) {
       return (
         <span
-          className={`inline-flex items-center justify-center shrink-0 h-[24px] w-[24px] transition-transform ${
-            active ? 'scale-[1.08]' : 'opacity-80'
+          className={`inline-flex items-center justify-center shrink-0 transition-transform ${
+            active ? 'scale-[1.08]' : 'opacity-75'
           }`}
         >
-          <img
-            src={MINDRA_LOGO_SRC}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            className="h-full w-full object-contain mindra-logo-img"
+          <MindraWordmark
+            quoteMotion="none"
+            className="h-[17px] text-current"
           />
         </span>
       );
@@ -145,7 +135,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             aria-label="MINDRA"
             className="flex items-center px-1 py-1 hover:opacity-85 transition-opacity shrink-0 active:scale-95"
           >
-            <MindraWordmark size="sm" />
+            <MindraWordmark size="sm" quoteMotion={isSyncing ? 'fast' : 'none'} />
           </button>
 
           <nav
@@ -160,6 +150,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <button
                   key={item.key}
                   type="button"
+                  data-tour={`nav-${item.key}`}
                   onClick={() => onNavigate(item.key)}
                   aria-label={label}
                   title={label}
@@ -242,7 +233,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           aria-label="MINDRA"
           className="flex items-center px-1 py-1 hover:opacity-85 transition-opacity active:scale-95"
         >
-          <MindraWordmark size="md" />
+          <MindraWordmark size="md" quoteMotion={isSyncing ? 'fast' : 'none'} />
         </button>
 
         <div className="flex items-center gap-2">
@@ -278,15 +269,15 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content */}
       <main className="flex-1 flex flex-col w-full max-w-7xl mx-auto px-safe py-3 sm:py-6 pb-mobile-nav-clearance min-w-0">
         <div className="flex-1 min-w-0">{children}</div>
-        <AppFooter className="mt-8 pt-2 pb-1" />
+        {activeRoute === 'settings' && <AppFooter className="mt-8 pt-2 pb-1" />}
       </main>
 
       {/* Mobile, Fold & iPad Portrait Floating iOS Liquid Glass Dock (Icons Only) */}
       <nav
         aria-label={t('شريط التنقل السفلي', 'Bottom navigation')}
-        className="lg:hidden fixed bottom-dock-safe inset-x-3 sm:inset-x-4 mx-auto max-w-[calc(100vw-1.5rem)] sm:max-w-[360px] md:max-w-[400px] z-40 rounded-full ios-glass-floating px-2.5 py-1.5"
+        className="lg:hidden fixed bottom-dock-safe inset-x-3 sm:inset-x-4 mx-auto max-w-[calc(100vw-1.5rem)] sm:max-w-[310px] md:max-w-[340px] z-40 rounded-full ios-glass-floating px-2.5 py-1.5"
       >
-        <div className="grid grid-cols-5 items-center w-full gap-1">
+        <div className="grid grid-cols-4 items-center w-full gap-1">
           {NAV_ITEMS.map((item) => {
             const active = activeRoute === item.key;
             const label = t(item.labelAr, item.labelEn);
@@ -295,6 +286,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 key={item.key}
                 type="button"
+                data-tour={`nav-${item.key}`}
                 onClick={() => onNavigate(item.key)}
                 aria-label={label}
                 title={label}

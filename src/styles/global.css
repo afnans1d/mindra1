@@ -31,7 +31,7 @@ body {
   width: 100%;
   max-width: 100%;
   min-height: 100dvh;
-  background-color: #f2f2f7;
+  background-color: #fafafa;
   background-image: none;
   color: var(--text-primary);
   overflow-x: clip;
@@ -194,6 +194,45 @@ select,
   -webkit-overflow-scrolling: touch;
 }
 
+/* Native iOS vertical drum / scroll wheel picker */
+.mindra-wheel-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.mindra-wheel-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.mindra-wheel-mask {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.5) 12%,
+    rgba(0, 0, 0, 0.94) 26%,
+    #000000 38%,
+    #000000 62%,
+    rgba(0, 0, 0, 0.94) 74%,
+    rgba(0, 0, 0, 0.5) 88%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.5) 12%,
+    rgba(0, 0, 0, 0.94) 26%,
+    #000000 38%,
+    #000000 62%,
+    rgba(0, 0, 0, 0.94) 74%,
+    rgba(0, 0, 0, 0.5) 88%,
+    transparent 100%
+  );
+}
+
 /* Clean Flat Apple iOS Fields & Segmented Controls */
 .ios-input {
   background-color: var(--input-bg);
@@ -268,62 +307,85 @@ select,
   color: var(--accent-primary);
 }
 
-/* Sculptural Monochrome Infinity Flower Emblem Rendering */
-.mindra-logo-img {
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.08));
-  will-change: transform;
-  transform-origin: center center;
+/* Sculptural MINDRA Emblem (Body stays upright; ONLY the comma/quote flips left vs right) */
+.mindra-logo-mark {
+  transition: transform 200ms var(--ease-calm);
 }
 
-.dark .mindra-logo-img {
-  filter: brightness(1.16) contrast(1.04) drop-shadow(0 2px 8px rgba(255, 255, 255, 0.09));
+.mindra-logo-body,
+.mindra-logo-quote {
+  position: absolute;
+  inset: 0;
+  display: block;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
 }
 
-/* Realistic Organic Momentum Spin (weighted silk-petal acceleration & gentle deceleration) */
-@keyframes mindra-kinetic-spin {
+.mindra-logo-body {
+  background-color: currentColor;
+  mask-image: url('/assets/mindra-logo-body.png');
+  -webkit-mask-image: url('/assets/mindra-logo-body.png');
+}
+
+/* Right side (Arabic / RTL default): comma curves to the right */
+.mindra-logo-quote,
+.mindra-logo-mark[data-logo-side='right'] .mindra-logo-quote {
+  background-color: currentColor;
+  mask-image: url('/assets/mindra-logo-quote.png');
+  -webkit-mask-image: url('/assets/mindra-logo-quote.png');
+  transition: background-color 0.4s ease;
+}
+
+/* Left side (English / LTR default, or explicit left placement): ONLY comma curves to the left */
+html[dir='ltr'] .mindra-logo-mark:not([data-logo-side='right']) .mindra-logo-quote,
+.mindra-logo-mark[data-logo-side='left'] .mindra-logo-quote {
+  mask-image: url('/assets/mindra-logo-quote-left.png');
+  -webkit-mask-image: url('/assets/mindra-logo-quote-left.png');
+}
+
+@keyframes mindra-quote-palette {
   0% {
-    transform: rotate(0deg) scale(1);
-    animation-timing-function: cubic-bezier(0.62, 0.02, 0.36, 1);
+    background-color: #bcdf45;
   }
-  26% {
-    transform: rotate(102deg) scale(1.045);
-    animation-timing-function: cubic-bezier(0.28, 0.12, 0.25, 1);
+  14% {
+    background-color: #fff653;
   }
-  50% {
-    transform: rotate(180deg) scale(0.985);
-    animation-timing-function: cubic-bezier(0.62, 0.02, 0.36, 1);
+  28% {
+    background-color: #f86c0d;
   }
-  76% {
-    transform: rotate(282deg) scale(1.045);
-    animation-timing-function: cubic-bezier(0.28, 0.12, 0.25, 1);
+  42% {
+    background-color: #ffb4a0;
+  }
+  56% {
+    background-color: #fa757a;
+  }
+  70% {
+    background-color: #ffdae1;
+  }
+  82% {
+    background-color: #d1bff3;
+  }
+  92% {
+    background-color: #76ddff;
   }
   100% {
-    transform: rotate(360deg) scale(1);
+    background-color: #bcdf45;
   }
 }
 
-/* Single Tactile Fluid Turn on Mount / Route Switch */
-@keyframes mindra-logo-settle {
-  0% {
-    transform: rotate(-180deg) scale(0.92);
-  }
-  55% {
-    transform: rotate(12deg) scale(1.035);
-  }
-  100% {
-    transform: rotate(0deg) scale(1);
-  }
+.mindra-logo-quote-fast {
+  animation: mindra-quote-palette 3.2s ease-in-out infinite;
 }
 
-.mindra-logo-spinning {
-  animation: mindra-kinetic-spin 2.25s infinite;
+.mindra-logo-quote-ambient {
+  animation: mindra-quote-palette 9.5s ease-in-out infinite;
 }
 
-.mindra-logo-settle {
-  animation: mindra-logo-settle 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-/* Soft monochrome breathing pulse behind full-screen BrandLoader */
+/* Soft breathing pulse behind full-screen BrandLoader */
 @keyframes mindra-loader-breath {
   0%,
   100% {

@@ -1,13 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BrandLoader } from '../components/common/BrandLoader';
 import { AppShell, type AppRouteKey } from '../components/navigation/AppShell';
 import { useLocale } from '../contexts/LocaleContext';
 import { useMindraData } from '../contexts/MindraDataContext';
 import { useAuth } from '../hooks/useAuth';
 import { firebaseMissingKeys } from '../lib/firebase';
+import { CalendarPage } from '../pages/CalendarPage';
 import { DashboardPage } from '../pages/DashboardPage';
-import { HabitsPage } from '../pages/HabitsPage';
-import { JournalPage } from '../pages/JournalPage';
 import { LoginPage } from '../pages/LoginPage';
 import { SettingsPage } from '../pages/SettingsPage';
 import { StatsPage } from '../pages/StatsPage';
@@ -33,6 +32,20 @@ export const MindraRoutes: React.FC = () => {
     dateKey?: string;
     nonce: number;
   } | null>(null);
+  const wasSignedInRef = useRef(false);
+
+  useEffect(() => {
+    if (user) {
+      wasSignedInRef.current = true;
+      return;
+    }
+    setActiveRoute('dashboard');
+    setJournalJumpSignal(null);
+    if (wasSignedInRef.current) {
+      wasSignedInRef.current = false;
+      setPreAuthScreen('login');
+    }
+  }, [user]);
 
   if (!authReady) {
     return (
@@ -108,12 +121,13 @@ export const MindraRoutes: React.FC = () => {
       {activeRoute === 'dashboard' && (
         <DashboardPage journalJumpSignal={journalJumpSignal} />
       )}
-      {activeRoute === 'stats' && <StatsPage />}
-      {activeRoute === 'journal' && (
-        <JournalPage onWriteOnHome={handleOpenDailyJournalOnHome} />
+      {activeRoute === 'stats' && (
+        <StatsPage onWriteOnHome={handleOpenDailyJournalOnHome} />
       )}
-      {activeRoute === 'habits' && <HabitsPage />}
-      {activeRoute === 'settings' && <SettingsPage />}
+      {activeRoute === 'calendar' && <CalendarPage />}
+      {activeRoute === 'settings' && (
+        <SettingsPage onShowGuide={() => setActiveRoute('dashboard')} />
+      )}
     </AppShell>
   );
 };

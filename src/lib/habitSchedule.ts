@@ -6,7 +6,7 @@ import type {
 } from '../types/habit';
 import type { MonthlyGoal, MonthlyGoalsSummary } from '../types/goals';
 import type { LocaleCode, WeekStartDay } from '../types/user';
-import { addDays, getDayOfWeek, getWeekDateKeys, toLocalDateKey } from './dateUtils';
+import { getDayOfWeek, getWeekDateKeys, toLocalDateKey } from './dateUtils';
 
 /**
  * Deduplicates entries by deterministic `${habitId}_${dateKey}` key, keeping the latest record.
@@ -53,142 +53,49 @@ export function isHabitActiveOnDate(habit: Habit, dateKey: string, entryMap?: Ma
 }
 
 /**
- * Computes habit adherence over [startDateKey, endDateKey] inclusive,
- * never penalizing unlogged future days (> todayKey), while always honoring
- * any days the user explicitly logs on any date within the range.
+ * Computes habit adherence over [startDateKey, endDateKey] inclusive using ONLY
+ * explicitly logged entries. Unlogged (blank) days are never counted in `dueDays`
+ * or penalized as missed. `skipped` entries are tracked separately and excluded
+ * from the denominator.
  */
 export function calculateHabitAdherence(
   habit: Habit,
   entries: HabitEntry[] | Map<string, HabitEntry>,
   startDateKey: string,
   endDateKey: string,
-  todayKey: string = toLocalDateKey(),
-  weekStartsOn: WeekStartDay = 6
+  _todayKey: string = toLocalDateKey(),
+  _weekStartsOn: WeekStartDay = 6
 ): HabitAdherenceSummary {
   const entryMap = entries instanceof Map ? entries : buildEntryMap(entries);
-  const clampedPastEnd = endDateKey > todayKey ? todayKey : endDateKey;
 
-  let latestLoggedInRange = '';
-  for (const entry of entryMap.values()) {
-    if (
-      entry.habitId === habit.id &&
-      entry.dateKey >= startDateKey &&
-      entry.dateKey <= endDateKey &&
-      entry.dateKey > latestLoggedInRange
-    ) {
-      latestLoggedInRange = entry.dateKey;
-    }
-  }
-
-  const effectiveEnd =
-    latestLoggedInRange > clampedPastEnd ? latestLoggedInRange : clampedPastEnd;
-
-  if (effectiveEnd < startDateKey) {
+  if (endDateKey < startDateKey) {
     return { dueDays: 0, completedDays: 0, skippedDays: 0, missedDays: 0, adherenceRate: null };
   }
 
-  if (habit.frequencyType === 'weekly_target') {
-    const seenWeeks = new Set<string>();
-    let dueUnits = 0;
-    let completedUnits = 0;
-    let skippedUnits = 0;
-
-    let cursor = startDateKey;
-    while (cursor <= effectiveEnd) {
-      const weekKeys = getWeekDateKeys(cursor, weekStartsOn);
-      const weekSignature = weekKeys[0];
-      if (!seenWeeks.has(weekSignature)) {
-        seenWeeks.add(weekSignature);
-        const activeWeekDays = weekKeys.filter(
-          (k) =>
-            k <= effectiveEnd &&
-            (k <= todayKey
-              ? isHabitActiveOnDate(habit, k, entryMap)
-              : entryMap.has(`${habit.id}_${k}`))
-        );
-        if (activeWeekDays.length > 0) {
-          let weekDone = 0;
-          let weekSkipped = 0;
-          for (const k of activeWeekDays) {
-            const entry = entryMap.get(`${habit.id}_${k}`);
-            if (entry?.status === 'done') weekDone += 1;
-            else if (entry?.status === 'half') weekDone += 0.5;
-            else if (entry?.status === 'skipped') weekSkipped += 1;
-          }
-          const effectiveTarget = Math.min(habit.weeklyTarget, activeWeekDays.length);
-          const cappedDone = Math.min(weekDone, effectiveTarget);
-          dueUnits += effectiveTarget;
-          completedUnits += cappedDone;
-          skippedUnits += Math.min(weekSkipped, Math.max(0, effectiveTarget - cappedDone));
-        }
-      }
-      cursor = addDays(cursor, 1);
-    }
-
-    const effectiveDue = Math.max(0, dueUnits - skippedUnits);
-    const missedDays = Math.max(0, effectiveDue - completedUnits);
-    const adherenceRate =
-      effectiveDue > 0 ? Math.min(100, Math.round((completedUnits / effectiveDue) * 100)) : null;
-
-    return {
-      dueDays: effectiveDue,
-      completedDays: completedUnits,
-      skippedDays: skippedUnits,
-      missedDays,
-      adherenceRate,
-    };
-  }
-
-  // Daily or Specific Days
   let dueDays = 0;
   let completedUnits = 0;
   let skippedDays = 0;
-  let cursor = startDateKey;
+  let missedDays = 0;
 
-  while (cursor <= effectiveEnd) {
-    const entry = entryMap.get(`${habit.id}_${cursor}`);
+  for (const entry of entryMap.values()) {
+    if (entry.habitId !== habit.id) continue;
+    if (entry.dateKey < startDateKey || entry.dateKey > endDateKey) continue;
 
-    if (cursor <= todayKey) {
-      const active = isHabitActiveOnDate(habit, cursor, entryMap);
-      const scheduled = isHabitScheduledForMatrixCell(habit, cursor);
-      if (active && scheduled) {
-        if (entry?.status === 'skipped') {
-          skippedDays += 1;
-        } else {
-          dueDays += 1;
-          if (entry?.status === 'done') {
-            completedUnits += 1;
-          } else if (entry?.status === 'half') {
-            completedUnits += 0.5;
-          }
-        }
-      } else if (entry) {
-        if (entry.status === 'skipped') {
-          skippedDays += 1;
-        } else {
-          dueDays += 1;
-          if (entry.status === 'done') completedUnits += 1;
-          else if (entry.status === 'half') completedUnits += 0.5;
-        }
-      }
-    } else if (entry) {
-      // User explicitly logged a future day: count it without penalizing unlogged future days
-      if (entry.status === 'skipped') {
-        skippedDays += 1;
-      } else {
-        dueDays += 1;
-        if (entry.status === 'done') {
-          completedUnits += 1;
-        } else if (entry.status === 'half') {
-          completedUnits += 0.5;
-        }
-      }
+    if (entry.status === 'skipped') {
+      skippedDays += 1;
+    } else if (entry.status === 'done') {
+      dueDays += 1;
+      completedUnits += 1;
+    } else if (entry.status === 'half') {
+      dueDays += 1;
+      completedUnits += 0.5;
+    } else if (entry.status === 'missed') {
+      dueDays += 1;
+      missedDays += 1;
     }
-    cursor = addDays(cursor, 1);
   }
 
   const completedDays = Math.round(completedUnits * 10) / 10;
-  const missedDays = Math.max(0, dueDays - Math.floor(completedUnits));
   const adherenceRate = dueDays > 0 ? Math.round((completedUnits / dueDays) * 100) : null;
 
   return {
@@ -201,9 +108,11 @@ export function calculateHabitAdherence(
 }
 
 /**
- * Calculates current and best streak up to `max(todayKey, latestLoggedEntry)`.
- * - Non-scheduled days or unlogged future days do not break a streak.
- * - Today being not-yet-done does not break yesterday's active streak.
+ * Calculates current and best streak from explicitly logged entries only.
+ * - `done` increments the streak.
+ * - `half` and `skipped` preserve the streak without incrementing.
+ * - `missed` resets the streak.
+ * - Unlogged (blank) days are ignored so skipped logging never breaks a streak.
  */
 export function calculateHabitStreak(
   habit: Habit,
@@ -213,56 +122,57 @@ export function calculateHabitStreak(
 ): HabitStreakSummary {
   const entryMap = entries instanceof Map ? entries : buildEntryMap(entries);
 
-  let latestAnyEntryKey = '';
-  for (const e of entryMap.values()) {
-    if (e.habitId === habit.id && e.dateKey > latestAnyEntryKey) {
-      latestAnyEntryKey = e.dateKey;
-    }
+  const habitEntries = Array.from(entryMap.values())
+    .filter((e) => e.habitId === habit.id)
+    .sort((a, b) => (a.dateKey < b.dateKey ? -1 : a.dateKey > b.dateKey ? 1 : 0));
+
+  if (habitEntries.length === 0) {
+    return { currentStreak: 0, bestStreak: 0 };
   }
-  const anchorKey = latestAnyEntryKey > todayKey ? latestAnyEntryKey : todayKey;
 
   if (habit.frequencyType === 'weekly_target') {
+    const latestEntryKey = habitEntries[habitEntries.length - 1].dateKey;
+    const anchorKey = latestEntryKey > todayKey ? latestEntryKey : todayKey;
     const currentWeekStart = getWeekDateKeys(anchorKey, weekStartsOn)[0];
-    const startSearch =
-      habit.createdAtKey && habit.createdAtKey < todayKey ? habit.createdAtKey : addDays(todayKey, -90);
-    const firstWeekStart = getWeekDateKeys(startSearch, weekStartsOn)[0];
 
-    let weekCursor = firstWeekStart;
-    const weekResults: Array<{ weekStart: string; met: boolean; isCurrent: boolean }> = [];
-
-    while (weekCursor <= currentWeekStart) {
-      const weekKeys = getWeekDateKeys(weekCursor, weekStartsOn).filter((k) => k <= anchorKey);
-      let doneCount = 0;
-      for (const k of weekKeys) {
-        const st = entryMap.get(`${habit.id}_${k}`)?.status;
-        if (st === 'done') doneCount += 1;
-        else if (st === 'half') doneCount += 0.5;
+    const loggedWeeks = new Map<string, { doneCount: number; hasLogged: boolean }>();
+    for (const e of habitEntries) {
+      const ws = getWeekDateKeys(e.dateKey, weekStartsOn)[0];
+      const bucket = loggedWeeks.get(ws) ?? { doneCount: 0, hasLogged: false };
+      if (e.status === 'done') {
+        bucket.doneCount += 1;
+        bucket.hasLogged = true;
+      } else if (e.status === 'half') {
+        bucket.doneCount += 0.5;
+        bucket.hasLogged = true;
+      } else if (e.status === 'missed') {
+        bucket.hasLogged = true;
       }
-      weekResults.push({
-        weekStart: weekCursor,
-        met: doneCount >= habit.weeklyTarget,
-        isCurrent: weekCursor === currentWeekStart,
-      });
-      weekCursor = addDays(weekCursor, 7);
+      loggedWeeks.set(ws, bucket);
     }
+
+    const sortedWeeks = Array.from(loggedWeeks.entries())
+      .filter(([, b]) => b.hasLogged)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
     let bestStreak = 0;
     let running = 0;
-    for (const item of weekResults) {
-      if (item.met) {
+    for (const [weekStart, info] of sortedWeeks) {
+      const met = info.doneCount >= habit.weeklyTarget;
+      if (met) {
         running += 1;
         if (running > bestStreak) bestStreak = running;
-      } else if (!item.isCurrent) {
+      } else if (weekStart !== currentWeekStart) {
         running = 0;
       }
     }
 
     let currentStreak = 0;
-    for (let i = weekResults.length - 1; i >= 0; i -= 1) {
-      const item = weekResults[i];
-      if (item.met) {
+    for (let i = sortedWeeks.length - 1; i >= 0; i -= 1) {
+      const [weekStart, info] = sortedWeeks[i];
+      if (info.doneCount >= habit.weeklyTarget) {
         currentStreak += 1;
-      } else if (item.isCurrent) {
+      } else if (weekStart === currentWeekStart) {
         continue;
       } else {
         break;
@@ -272,70 +182,29 @@ export function calculateHabitStreak(
     return { currentStreak, bestStreak };
   }
 
-  // Daily or Specific Days
-  const earliestEntryKey = Array.from(entryMap.values())
-    .filter((e) => e.habitId === habit.id && (e.status === 'done' || e.status === 'half'))
-    .map((e) => e.dateKey)
-    .sort()[0];
-
-  let startKey = habit.createdAtKey || todayKey;
-  if (earliestEntryKey && earliestEntryKey < startKey) {
-    startKey = earliestEntryKey;
-  }
-  if (startKey > anchorKey) startKey = anchorKey;
-
+  // Daily or Specific Days — evaluate strictly across logged entries
   let bestStreak = 0;
   let running = 0;
-  let cursor = startKey;
-
-  while (cursor <= anchorKey) {
-    const scheduled = isHabitScheduledForMatrixCell(habit, cursor);
-    const entry = entryMap.get(`${habit.id}_${cursor}`);
-    if (cursor > todayKey && !entry) {
-      // Unlogged future day does not break streak
-      cursor = addDays(cursor, 1);
-      continue;
-    }
-
-    if (scheduled) {
-      if (entry?.status === 'done') {
-        running += 1;
-        if (running > bestStreak) bestStreak = running;
-      } else if (entry?.status === 'skipped' || entry?.status === 'half') {
-        // skipped/half preserves existing streak without incrementing
-      } else if (cursor !== todayKey) {
-        running = 0;
-      }
-    } else if (entry?.status === 'done') {
+  for (const entry of habitEntries) {
+    if (entry.status === 'done') {
       running += 1;
       if (running > bestStreak) bestStreak = running;
+    } else if (entry.status === 'missed') {
+      running = 0;
     }
-    cursor = addDays(cursor, 1);
+    // `half` and `skipped` preserve the running streak without incrementing
   }
 
   let currentStreak = 0;
-  let backCursor = anchorKey;
-  let guard = 0;
-  while (backCursor >= startKey && guard < 730) {
-    guard += 1;
-    const scheduled = isHabitScheduledForMatrixCell(habit, backCursor);
-    const entry = entryMap.get(`${habit.id}_${backCursor}`);
-
-    if (entry?.status === 'done') {
+  for (let i = habitEntries.length - 1; i >= 0; i -= 1) {
+    const entry = habitEntries[i];
+    if (entry.status === 'done') {
       currentStreak += 1;
-    } else if (
-      entry?.status === 'skipped' ||
-      entry?.status === 'half' ||
-      !scheduled ||
-      (backCursor > todayKey && !entry)
-    ) {
-      // Rest day, half, skipped, or unlogged future day: keep walking back
-    } else if (backCursor === todayKey) {
-      // Today not yet completed doesn't reset yesterday's streak
+    } else if (entry.status === 'half' || entry.status === 'skipped') {
+      continue;
     } else {
       break;
     }
-    backCursor = addDays(backCursor, -1);
   }
 
   return { currentStreak, bestStreak };

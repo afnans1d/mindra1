@@ -1,18 +1,9 @@
 import React from 'react';
-import {
-  ArrowLeft,
-  ArrowRight,
-  CalendarDays,
-  CheckCircle2,
-  Feather,
-  Moon,
-  Sun,
-} from 'lucide-react';
-import { AppFooter } from '../components/common/AppFooter';
+import { ArrowLeft, ArrowRight, Moon, Sun } from 'lucide-react';
 import { MindraWordmark } from '../components/common/MindraWordmark';
+import { WelcomeFeatureDeck } from '../components/common/WelcomeFeatureDeck';
 import { useLocale } from '../contexts/LocaleContext';
 import { useTheme } from '../contexts/ThemeContext';
-import { getLiquidGlassOrbStyle } from '../lib/liquidGlass';
 
 interface WelcomePageProps {
   onContinue: () => void;
@@ -27,18 +18,20 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
 }) => {
   const { theme, toggleTheme } = useTheme();
   const { locale, isRtl, toggleLocale, t } = useLocale();
-  const isDark = theme === 'dark';
 
   return (
-    <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col text-[var(--text-primary)]">
-      <header className="w-full max-w-5xl mx-auto px-safe pt-safe pb-4 flex items-center justify-between">
-        <MindraWordmark size="md" />
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col justify-between text-[var(--text-primary)]">
+      {/* Compact Native iOS Header */}
+      <header className="w-full max-w-5xl mx-auto px-5 sm:px-8 pt-safe pb-2 sm:pb-4 flex items-center justify-between">
         <div className="flex items-center gap-2">
+          <MindraWordmark className="h-6 sm:h-7" />
+        </div>
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={toggleLocale}
             aria-label={t('Switch to English', 'التبديل إلى العربية')}
-            className="touch-target flex h-11 w-11 items-center justify-center rounded-full ios-glass-floating text-xs font-extrabold text-[var(--text-primary)] hover:scale-105 active:scale-95 transition-transform"
+            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full ios-glass-floating text-[11px] sm:text-xs font-extrabold text-[var(--text-primary)] active:scale-95 transition-transform"
           >
             {locale === 'ar' ? 'EN' : 'ع'}
           </button>
@@ -50,38 +43,40 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
                 ? t('الوضع الفاتح', 'Light mode')
                 : t('الوضع الداكن', 'Dark mode')
             }
-            className="touch-target flex h-11 w-11 items-center justify-center rounded-full ios-glass-floating text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:scale-105 active:scale-95 transition-all"
+            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full ios-glass-floating text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-95 transition-all"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-5xl mx-auto px-safe py-6 sm:py-14 flex flex-col justify-center">
-        <div className="grid gap-10 lg:grid-cols-12 lg:items-center">
-          <div className="lg:col-span-7 space-y-6">
-            <h1 className="font-display text-3xl sm:text-4xl lg:text-[2.75rem] font-extrabold leading-[1.22] text-[var(--text-primary)]">
+      {/* Main Content — proportioned to fit a single iPhone screen cleanly */}
+      <main className="flex-1 w-full max-w-[440px] lg:max-w-5xl mx-auto px-5 sm:px-8 pt-3 pb-safe sm:py-10 flex flex-col justify-center">
+        <div className="flex flex-col gap-6 sm:gap-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12">
+          {/* Hero Copy */}
+          <div className="lg:col-span-6 space-y-2.5 sm:space-y-4">
+            <h1 className="font-display text-[22px] sm:text-[32px] lg:text-[2.65rem] font-extrabold leading-[1.28] lg:leading-[1.2] tracking-tight text-[var(--text-primary)]">
               {t(
                 'مساحة شخصية هادئة ليومك وعاداتك وتقدمك الحقيقي.',
                 'A calm personal space for your day, habits, and real progress.'
               )}
             </h1>
-            <p className="max-w-xl text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed">
+            <p className="max-w-xl text-[13px] sm:text-[15px] lg:text-base text-[var(--text-secondary)] leading-[1.6]">
               {t(
-                'تجمع MINDRA متابعة العادات الإيجابية والسلبية، اليوميات والامتنان، وإحصائيات التزام واقعية في مساحة منظمة بعيدة عن الضجيج والتعقيد.',
-                'MINDRA brings together positive and negative habit tracking, daily journaling and gratitude, and honest consistency stats in one uncluttered space.'
+                'تجمع MINDRA متابعة العادات الإيجابية والسلبية، اليوميات والامتنان، وإحصائيات التزام واقعية بعيداً عن الضجيج.',
+                'MINDRA brings together positive and negative habit tracking, daily journaling and gratitude, and honest consistency stats in one calm space.'
               )}
             </p>
 
             {!firebaseReady && (
               <div
                 role="alert"
-                className="rounded-2xl border border-[var(--status-warning)]/30 bg-[var(--status-warning-soft)] p-4 text-sm text-[var(--text-primary)]"
+                className="rounded-2xl border border-[var(--status-warning)]/30 bg-[var(--status-warning-soft)] p-3 sm:p-4 text-xs sm:text-sm text-[var(--text-primary)]"
               >
-                <p className="font-semibold mb-1">
+                <p className="font-semibold mb-0.5">
                   {t('إعدادات Firebase غير مكتملة بعد', 'Firebase configuration is incomplete')}
                 </p>
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] leading-relaxed">
                   {t(
                     'أضف متغيرات البيئة التالية في ملف .env لتفعيل المصادقة وقاعدة البيانات:',
                     'Add the following environment variables in .env to enable authentication and database sync:'
@@ -91,11 +86,12 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-3 pt-1">
+            {/* Desktop CTA inline below hero copy */}
+            <div className="hidden lg:flex items-center gap-3 pt-2">
               <button
                 type="button"
                 onClick={onContinue}
-                className="touch-target inline-flex items-center justify-center gap-2.5 rounded-full mindra-gradient-bg px-7 py-3.5 text-sm sm:text-base font-bold hover:opacity-95 transition-opacity shadow-[var(--shadow-soft)]"
+                className="touch-target inline-flex items-center justify-center gap-2.5 rounded-full mindra-gradient-bg px-7 py-3 text-[15px] font-bold hover:opacity-95 active:scale-[0.98] transition-all"
               >
                 <span>{t('المتابعة إلى مساحتك', 'Continue to your space')}</span>
                 {isRtl ? (
@@ -107,94 +103,28 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-5">
-            <div className="ios-glass rounded-[2rem] p-6 sm:p-7 space-y-5">
-              <div className="flex items-start gap-3.5">
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                  style={getLiquidGlassOrbStyle({
-                    lightHex: '#EEFF7C',
-                    swatchHex: '#BCDF45',
-                    selected: false,
-                    isDark,
-                    idleIconHex: '#526800',
-                  })}
-                >
-                  <CheckCircle2 className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold text-[var(--text-primary)]">
-                    {t('عادات مرنة وواضحة', 'Flexible, clear habits')}
-                  </h2>
-                  <p className="mt-1 text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-                    {t(
-                      'جدولة يومية أو بأيام محددة أو هدف أسبوعي، دون احتساب أيام الراحة كإخفاق.',
-                      'Daily, custom-day, or weekly goals where rest days never break your momentum.'
-                    )}
-                  </p>
-                </div>
-              </div>
+          {/* Interactive Stacked Motion Swipe Cards (Spring Palette) */}
+          <div className="lg:col-span-6">
+            <WelcomeFeatureDeck />
+          </div>
 
-              <hr className="border-[var(--border-hairline)]" />
-
-              <div className="flex items-start gap-3.5">
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                  style={getLiquidGlassOrbStyle({
-                    lightHex: '#ECE3FB',
-                    swatchHex: '#D1BFF3',
-                    selected: false,
-                    isDark,
-                    idleIconHex: '#593D94',
-                  })}
-                >
-                  <CalendarDays className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold text-[var(--text-primary)]">
-                    {t('إحصائيات ورسوم واضحة', 'Clear insights & rings')}
-                  </h2>
-                  <p className="mt-1 text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-                    {t(
-                      'متابعة مرئية لنسب الإنجاز، سلاسل الاستمرار، ومؤشرات المزاج والطاقة والتوتر.',
-                      'Visual rings and trends for adherence, streaks, mood, energy, and stress.'
-                    )}
-                  </p>
-                </div>
-              </div>
-
-              <hr className="border-[var(--border-hairline)]" />
-
-              <div className="flex items-start gap-3.5">
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                  style={getLiquidGlassOrbStyle({
-                    lightHex: '#FFE7DF',
-                    swatchHex: '#FFB4A0',
-                    selected: false,
-                    isDark,
-                    idleIconHex: '#B24B30',
-                  })}
-                >
-                  <Feather className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold text-[var(--text-primary)]">
-                    {t('يوميات وامتنان', 'Journal & gratitude')}
-                  </h2>
-                  <p className="mt-1 text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-                    {t(
-                      'مساحة مريحة لتدوين ملاحظاتك اليومية، أشياء تمتن لها، وحالتك المزاجية.',
-                      'A quiet spot for daily reflections, gratitude lists, memorable moments, and mood.'
-                    )}
-                  </p>
-                </div>
-              </div>
-            </div>
+          {/* Native iOS Full-Width Bottom Action Button (iPhone & iPad Portrait) */}
+          <div className="lg:hidden pt-1">
+            <button
+              type="button"
+              onClick={onContinue}
+              className="w-full h-12 inline-flex items-center justify-center gap-2 rounded-full mindra-gradient-bg px-6 text-[14px] font-bold hover:opacity-95 active:scale-[0.98] transition-all"
+            >
+              <span>{t('المتابعة إلى مساحتك', 'Continue to your space')}</span>
+              {isRtl ? (
+                <ArrowLeft className="h-4 w-4" />
+              ) : (
+                <ArrowRight className="h-4 w-4" />
+              )}
+            </button>
           </div>
         </div>
       </main>
-      <AppFooter className="px-safe pt-2 pb-safe" />
     </div>
   );
 };
