@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit && eslint firestore.rules",
     "test": "vitest run",
-    "test:rules": "firebase emulators:exec --only firestore \"npx vitest run --config vitest.rules.config.ts\""
+    "test:rules": "firebase emulators:exec --project mindra-490a6 --only firestore \"npx vitest run --config vitest.rules.config.ts\""
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
