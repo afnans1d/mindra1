@@ -215,15 +215,6 @@ function evalUserUpdate(
     return false;
   }
 
-  const legacyPreservedOk =
-    (!('displayName' in existing) || typeof existing.displayName !== 'string' || incoming.displayName === existing.displayName) &&
-    (!('email' in existing) || typeof existing.email !== 'string' || incoming.email === existing.email) &&
-    (!('photoURL' in existing) || typeof existing.photoURL !== 'string' || incoming.photoURL === existing.photoURL) &&
-    (!('preferences' in existing) ||
-      (isValidPreferences(existing.preferences) &&
-        JSON.stringify(incoming.preferences) === JSON.stringify(existing.preferences)) ||
-      (!isValidPreferences(existing.preferences) && isValidPreferences(incoming.preferences)));
-
   const tier1And2Keys = [
     'uid',
     'displayName',
@@ -241,35 +232,40 @@ function evalUserUpdate(
     'updatedAt',
   ];
 
-  // Tier 1: Admin
-  const tier1 =
-    isAdmin(auth) &&
-    (!('reviewedAt' in incoming) || incoming.reviewedAt === null || incoming.reviewedAt === SERVER_TIME) &&
-    (incoming.reviewedBy === '' ||
-      String(incoming.reviewedBy).toLowerCase() === auth!.email.toLowerCase()) &&
-    legacyPreservedOk &&
-    affectedKeysOnly(existing, incoming, tier1And2Keys);
-
-  // Tier 2: One-time legacy backfill
-  const tier2 =
-    isVerifiedOwner(auth, userId) &&
-    !('accountStatus' in existing) &&
-    incoming.accountStatus === 'pending' &&
-    incoming.licenseType === 'none' &&
-    incoming.licenseStatus === 'inactive' &&
-    incoming.maxDevices === 2 &&
-    (!('reviewedAt' in incoming) || incoming.reviewedAt === null) &&
-    incoming.reviewedBy === '' &&
-    incoming.reviewNote === '' &&
-    legacyPreservedOk &&
+  const canAdminOrLegacyBackfill =
+    ((isAdmin(auth) &&
+      (!('reviewedAt' in incoming) || incoming.reviewedAt === null || incoming.reviewedAt === SERVER_TIME) &&
+      (incoming.reviewedBy === '' ||
+        String(incoming.reviewedBy).toLowerCase() === auth!.email.toLowerCase())) ||
+      (isVerifiedOwner(auth, userId) &&
+        !('accountStatus' in existing) &&
+        incoming.accountStatus === 'pending' &&
+        incoming.licenseType === 'none' &&
+        incoming.licenseStatus === 'inactive' &&
+        incoming.maxDevices === 2 &&
+        (!('reviewedAt' in incoming) || incoming.reviewedAt === null) &&
+        incoming.reviewedBy === '' &&
+        incoming.reviewNote === '')) &&
+    (!('displayName' in existing) ||
+      typeof existing.displayName !== 'string' ||
+      incoming.displayName === existing.displayName) &&
+    (!('email' in existing) || typeof existing.email !== 'string' || incoming.email === existing.email) &&
+    (!('photoURL' in existing) ||
+      typeof existing.photoURL !== 'string' ||
+      incoming.photoURL === existing.photoURL) &&
+    (!('preferences' in existing) ||
+      !isValidPreferences(existing.preferences) ||
+      JSON.stringify(incoming.preferences) === JSON.stringify(existing.preferences)) &&
     affectedKeysOnly(existing, incoming, tier1And2Keys);
 
   // Tier 3: Licensed owner preferences / profile only
-  const tier3 =
+  const canLicensedOwnerUpdate =
     isVerifiedOwner(auth, userId) &&
     'accountStatus' in existing &&
     existing.accountStatus === 'approved' &&
+    'licenseStatus' in existing &&
     existing.licenseStatus === 'active' &&
+    'licenseType' in existing &&
     existing.licenseType === 'lifetime' &&
     incoming.accountStatus === existing.accountStatus &&
     incoming.licenseType === existing.licenseType &&
@@ -283,7 +279,7 @@ function evalUserUpdate(
       affectedKeysOnly(existing, incoming, ['preferences', 'updatedAt']) ||
       affectedKeysOnly(existing, incoming, ['displayName', 'preferences', 'updatedAt']));
 
-  return tier1 || tier2 || tier3;
+  return canAdminOrLegacyBackfill || canLicensedOwnerUpdate;
 }
 
 function evalUserDelete(db: SimDb, auth: AuthToken | null, userId: string): boolean {
@@ -398,6 +394,12 @@ describe('Firestore config & rules static contract', () => {
     expect(rules).toContain('allow list: if isAdmin();');
     expect(rules).toContain("incoming().accountStatus == 'pending'");
     expect(rules).toContain('hasActiveLicense(userId)');
+    expect(rules).toContain("'email_verified' in request.auth.token");
+    expect(rules).toContain('userDocExists(userId)');
+    expect(rules).toContain('hasActiveLicenseFields(get(/databases/$(database)/documents/users/$(userId)).data)');
+    expect(rules).toContain('canAdminOrLegacyBackfillUser(userId, ex, inc)');
+    // Ensure isValidPreferences is expanded only in isValidPreferences definition, isValidUserProfile, and the shared backfill guard
+    expect(rules.match(/isValidPreferences\(/g)?.length).toBe(3);
   });
 });
 

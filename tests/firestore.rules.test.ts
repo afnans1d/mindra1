@@ -118,8 +118,9 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
     await assertFails(getDocs(collection(newDb, 'adminReviewLogs')));
+    await assertFails(getDocs(collection(newDb, 'users')));
 
-    // Admin approves new user to approved + lifetime + active
+    // Admin approves new user cleanly
     await assertSucceeds(
       updateDoc(doc(adminDb, 'users', 'u_new'), {
         accountStatus: 'approved',
@@ -156,10 +157,10 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
   });
 
-  it('2. Legacy user preserves existing/null fields, cannot self-grant or alter original data, and recovers old subcollections after Admin approval', async () => {
+  it('2. Legacy user preserves existing/null fields, supports safe Tier 2 pending backfill, blocks self-grant/overwrite, and recovers old data after Admin approval', async () => {
     await testEnv.withSecurityRulesDisabled(async (adminDb) => {
       const db = adminDb.firestore();
-      // Legacy doc with null photoURL/createdAt and partial preferences, missing licensing fields
+      // Legacy doc A: missing license fields, null photoURL/createdAt, partial preferences (for Admin batch approval test)
       await setDoc(doc(db, 'users', 'u_legacy'), {
         uid: 'u_legacy',
         displayName: 'مستخدم قديم',
@@ -184,10 +185,24 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         createdAt: Timestamp.fromMillis(1700000000000),
         updatedAt: Timestamp.fromMillis(1700000000000),
       });
+
+      // Legacy doc B: for positive Tier 2 self-backfill test strictly to pending/inactive
+      await setDoc(doc(db, 'users', 'u_legacy_self'), {
+        uid: 'u_legacy_self',
+        displayName: 'اسم قديم ثابت',
+        email: 'legacyself@example.com',
+        photoURL: '',
+        preferences: { theme: 'light', locale: 'ar', weekStartsOn: 6, colorTheme: 'sky_mist' },
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
     });
 
     const legacyDb = testEnv
       .authenticatedContext('u_legacy', { email: 'legacy@example.com', email_verified: true })
+      .firestore();
+    const legacySelfDb = testEnv
+      .authenticatedContext('u_legacy_self', { email: 'legacyself@example.com', email_verified: true })
       .firestore();
     const adminDb = testEnv
       .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: true })
@@ -205,6 +220,35 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         accountStatus: 'approved',
         licenseType: 'lifetime',
         licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: null,
+        reviewedBy: '',
+        reviewNote: '',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Tier 2 negative: legacy user CANNOT alter existing displayName during self-backfill
+    await assertFails(
+      updateDoc(doc(legacySelfDb, 'users', 'u_legacy_self'), {
+        displayName: 'اسم مزور',
+        accountStatus: 'pending',
+        licenseType: 'none',
+        licenseStatus: 'inactive',
+        maxDevices: 2,
+        reviewedAt: null,
+        reviewedBy: '',
+        reviewNote: '',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Tier 2 positive: legacy user CAN self-backfill strictly to pending/inactive preserving original data
+    await assertSucceeds(
+      updateDoc(doc(legacySelfDb, 'users', 'u_legacy_self'), {
+        accountStatus: 'pending',
+        licenseType: 'none',
+        licenseStatus: 'inactive',
         maxDevices: 2,
         reviewedAt: null,
         reviewedBy: '',
@@ -231,22 +275,36 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
 
-    // Non-destructive Admin approval repairing only missing/null fields while preserving displayName/email
-    await assertSucceeds(
-      updateDoc(doc(adminDb, 'users', 'u_legacy'), {
-        photoURL: '',
-        createdAt: Timestamp.fromMillis(1700000000000),
-        preferences: { theme: 'dark', locale: 'ar', weekStartsOn: 6, colorTheme: 'sky_mist' },
-        accountStatus: 'approved',
-        licenseType: 'lifetime',
-        licenseStatus: 'active',
-        maxDevices: 2,
-        reviewedAt: serverTimestamp(),
-        reviewedBy: 'afnanva59@gmail.com',
-        reviewNote: 'Legacy approved',
-        updatedAt: serverTimestamp(),
-      })
-    );
+    // Non-destructive Admin approval + audit log inside atomic writeBatch (must stay well below 1000 expressions)
+    const approveBatch = writeBatch(adminDb);
+    approveBatch.update(doc(adminDb, 'users', 'u_legacy'), {
+      photoURL: '',
+      createdAt: Timestamp.fromMillis(1700000000000),
+      preferences: { theme: 'dark', locale: 'ar', weekStartsOn: 6, colorTheme: 'sky_mist' },
+      accountStatus: 'approved',
+      licenseType: 'lifetime',
+      licenseStatus: 'active',
+      maxDevices: 2,
+      reviewedAt: serverTimestamp(),
+      reviewedBy: 'afnanva59@gmail.com',
+      reviewNote: 'Legacy approved',
+      updatedAt: serverTimestamp(),
+    });
+    approveBatch.set(doc(adminDb, 'adminReviewLogs', 'log_legacy_approve'), {
+      targetUid: 'u_legacy',
+      targetEmail: 'legacy@example.com',
+      targetDisplayName: 'مستخدم قديم',
+      action: 'approve',
+      previousAccountStatus: 'pending',
+      nextAccountStatus: 'approved',
+      previousLicenseStatus: 'inactive',
+      nextLicenseStatus: 'active',
+      note: 'Legacy approved',
+      actorUid: 'u_admin',
+      actorEmail: 'afnanva59@gmail.com',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(approveBatch.commit());
 
     // Old habit accessible immediately without recreating user doc
     const snap = await assertSucceeds(
@@ -255,7 +313,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     expect(snap.size).toBe(1);
   });
 
-  it('3. Rejected, suspended, and revoked accounts cannot read/write/sync or delete data, and recover preserved data on reactivation', async () => {
+  it('3. Rejected, suspended, and revoked accounts cannot read/write/sync, modify devices, or delete preserved data, and recover on reactivation', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       for (const item of [
@@ -286,6 +344,15 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           dateKey: '2026-12-09',
           createdAt: Timestamp.now(),
           updatedAt: Timestamp.now(),
+        });
+        await setDoc(doc(db, 'users', item.uid, 'devices', 'slot_1'), {
+          userId: item.uid,
+          slotId: 'slot_1',
+          deviceId: 'dev_frozen_12345',
+          label: 'Mac • Chrome',
+          userAgentShort: 'Mac',
+          createdAt: Timestamp.now(),
+          lastSeenAt: Timestamp.now(),
         });
       }
     });
@@ -330,6 +397,25 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
+      // Frozen accounts cannot register, heartbeat, or delete device slots
+      await assertFails(
+        setDoc(doc(clientDb, 'users', uid, 'devices', 'slot_2'), {
+          userId: uid,
+          slotId: 'slot_2',
+          deviceId: 'dev_new_frozen_2',
+          label: 'iPhone • Safari',
+          userAgentShort: 'iPhone',
+          createdAt: serverTimestamp(),
+          lastSeenAt: serverTimestamp(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1'), {
+          label: 'Renamed',
+          lastSeenAt: serverTimestamp(),
+        })
+      );
+      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
     }
 
     // Admin reactivates suspended user -> preserved cloud note is still there and readable
@@ -349,7 +435,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     expect(noteSnap.data()?.content).toBe('يجب ألا تُحذف عند التجميد');
   });
 
-  it('4. Admin afnanva59@gmail.com accesses Admin Dashboard without regular user license & audit logs stay immutable', async () => {
+  it('4. Admin afnanva59@gmail.com accesses Admin Dashboard without regular license; unverified Admin email is strictly rejected; audit logs stay immutable', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       await setDoc(doc(db, 'users', 'u_admin'), {
@@ -368,7 +454,57 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         createdAt: Timestamp.now(),
         updatedAt: Timestamp.now(),
       });
+      await setDoc(doc(db, 'users', 'u_target'), {
+        uid: 'u_target',
+        displayName: 'Target',
+        email: 'target@example.com',
+        photoURL: '',
+        preferences: DEFAULT_PREFS,
+        accountStatus: 'pending',
+        licenseType: 'none',
+        licenseStatus: 'inactive',
+        maxDevices: 2,
+        reviewedAt: null,
+        reviewedBy: '',
+        reviewNote: '',
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
     });
+
+    // Unverified Admin email MUST NOT gain any Admin privilege
+    const unverifiedAdminDb = testEnv
+      .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: false })
+      .firestore();
+    await assertFails(getDocs(query(collection(unverifiedAdminDb, 'users'), limit(500))));
+    await assertFails(getDocs(collection(unverifiedAdminDb, 'adminReviewLogs')));
+    await assertFails(
+      updateDoc(doc(unverifiedAdminDb, 'users', 'u_target'), {
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        reviewedAt: serverTimestamp(),
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: '',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(unverifiedAdminDb, 'adminReviewLogs', 'log_unverified'), {
+        targetUid: 'u_target',
+        targetEmail: 'target@example.com',
+        targetDisplayName: 'Target',
+        action: 'approve',
+        previousAccountStatus: 'pending',
+        nextAccountStatus: 'approved',
+        previousLicenseStatus: 'inactive',
+        nextLicenseStatus: 'active',
+        note: '',
+        actorUid: 'u_admin',
+        actorEmail: 'afnanva59@gmail.com',
+        createdAt: serverTimestamp(),
+      })
+    );
 
     const adminDb = testEnv
       .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: true })
@@ -381,14 +517,16 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
 
     // Admin still cannot use personal tracker subcollections until own account is approved
-    await assertFails(getDocs(query(collection(adminDb, 'users', 'u_admin', 'habits'), where('userId', '==', 'u_admin'))));
+    await assertFails(
+      getDocs(query(collection(adminDb, 'users', 'u_admin', 'habits'), where('userId', '==', 'u_admin')))
+    );
 
     const logRef = doc(adminDb, 'adminReviewLogs', 'log_test_1');
     await assertSucceeds(
       setDoc(logRef, {
-        targetUid: 'u_other',
-        targetEmail: 'other@example.com',
-        targetDisplayName: 'Other',
+        targetUid: 'u_target',
+        targetEmail: 'target@example.com',
+        targetDisplayName: 'Target',
         action: 'approve',
         previousAccountStatus: 'pending',
         nextAccountStatus: 'approved',
@@ -489,5 +627,302 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     batch.delete(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_2'));
     batch.delete(doc(ownerDb, 'users', 'u_ok'));
     await assertSucceeds(batch.commit());
+  });
+
+  it('6. Unauthenticated & unverified users blocked cleanly (even without existing /users/{uid} doc) and strict cross-user isolation enforced', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      for (const uid of ['u_a', 'u_b']) {
+        await setDoc(doc(db, 'users', uid), {
+          uid,
+          displayName: uid,
+          email: `${uid}@example.com`,
+          photoURL: '',
+          preferences: DEFAULT_PREFS,
+          accountStatus: 'approved',
+          licenseType: 'lifetime',
+          licenseStatus: 'active',
+          maxDevices: 2,
+          reviewedAt: Timestamp.now(),
+          reviewedBy: 'afnanva59@gmail.com',
+          reviewNote: '',
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        });
+      }
+      await setDoc(doc(db, 'users', 'u_b', 'habits', 'hb_1'), {
+        userId: 'u_b',
+        title: 'عادة ب',
+        description: '',
+        type: 'positive',
+        color: 'sage',
+        frequencyType: 'daily',
+        targetDays: [],
+        weeklyTarget: 3,
+        isMain: false,
+        archived: false,
+        sortOrder: 0,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+      await setDoc(doc(db, 'users', 'u_b', 'devices', 'slot_1'), {
+        userId: 'u_b',
+        slotId: 'slot_1',
+        deviceId: 'dev_b_12345678',
+        label: 'Mac • Safari',
+        userAgentShort: 'Mac',
+        createdAt: Timestamp.now(),
+        lastSeenAt: Timestamp.now(),
+      });
+    });
+
+    // Unauthenticated client blocked on all collections (including when user doc does not exist)
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    await assertFails(getDoc(doc(anonDb, 'users', 'u_missing')));
+    await assertFails(getDoc(doc(anonDb, 'users', 'u_missing', 'habits', 'h1')));
+    await assertFails(getDoc(doc(anonDb, 'users', 'u_b')));
+    await assertFails(getDocs(collection(anonDb, 'adminReviewLogs')));
+
+    // Signed-in user with unverified email cannot create profile or access subcollections/devices
+    const unverifiedDb = testEnv
+      .authenticatedContext('u_unverified', { email: 'unverified@example.com', email_verified: false })
+      .firestore();
+    await assertFails(
+      setDoc(doc(unverifiedDb, 'users', 'u_unverified'), {
+        uid: 'u_unverified',
+        displayName: 'Unverified',
+        email: 'unverified@example.com',
+        photoURL: '',
+        preferences: DEFAULT_PREFS,
+        accountStatus: 'pending',
+        licenseType: 'none',
+        licenseStatus: 'inactive',
+        maxDevices: 2,
+        reviewedAt: null,
+        reviewedBy: '',
+        reviewNote: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    // Tests userDocExists(userId) guard in hasActiveLicense when /users/u_unverified does not exist
+    await assertFails(getDoc(doc(unverifiedDb, 'users', 'u_unverified', 'habits', 'h1')));
+
+    // Approved User A CANNOT read/write/delete User B's profile, habits, notes, or devices
+    const userADb = testEnv
+      .authenticatedContext('u_a', { email: 'u_a@example.com', email_verified: true })
+      .firestore();
+    await assertFails(getDoc(doc(userADb, 'users', 'u_b')));
+    await assertFails(getDoc(doc(userADb, 'users', 'u_b', 'habits', 'hb_1')));
+    await assertFails(getDoc(doc(userADb, 'users', 'u_b', 'devices', 'slot_1')));
+    await assertFails(
+      setDoc(doc(userADb, 'users', 'u_b', 'notes', 'hack_note'), {
+        userId: 'u_b',
+        title: 'Hack',
+        content: 'Injected',
+        dateKey: '2026-12-09',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(deleteDoc(doc(userADb, 'users', 'u_b', 'habits', 'hb_1')));
+  });
+
+  it('7. Licensed owner Tier 3 allowed/forbidden updates & full subcollection create/update/delete boundary enforcement', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'users', 'u_ok'), {
+        uid: 'u_ok',
+        displayName: 'مستخدم نشط',
+        email: 'ok@example.com',
+        photoURL: '',
+        preferences: DEFAULT_PREFS,
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: Timestamp.fromMillis(1700000000000),
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: 'Verified',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+    });
+
+    const okDb = testEnv
+      .authenticatedContext('u_ok', { email: 'ok@example.com', email_verified: true })
+      .firestore();
+
+    // Tier 3 ALLOWED: update preferences + displayName cleanly
+    await assertSucceeds(
+      updateDoc(doc(okDb, 'users', 'u_ok'), {
+        displayName: 'اسم محدث',
+        preferences: { theme: 'dark', locale: 'en', weekStartsOn: 0, colorTheme: 'velvet_nectar' },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Tier 3 FORBIDDEN: altering reviewNote, maxDevices, licenseType, or invalid weekStartsOn
+    await assertFails(
+      updateDoc(doc(okDb, 'users', 'u_ok'), {
+        reviewNote: 'Edited by owner',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(okDb, 'users', 'u_ok'), {
+        maxDevices: 5,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(okDb, 'users', 'u_ok'), {
+        preferences: { theme: 'dark', locale: 'en', weekStartsOn: 9, colorTheme: 'sky_mist' },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Habits CRUD + immutability bounds
+    const habitRef = doc(okDb, 'users', 'u_ok', 'habits', 'h_ok');
+    await assertSucceeds(
+      setDoc(habitRef, {
+        userId: 'u_ok',
+        title: 'رياضة',
+        description: '',
+        type: 'positive',
+        color: 'lavender',
+        frequencyType: 'daily',
+        targetDays: [],
+        weeklyTarget: 3,
+        isMain: true,
+        archived: false,
+        sortOrder: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(habitRef, {
+        archived: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    // Changing createdAt must fail
+    await assertFails(
+      updateDoc(habitRef, {
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // HabitEntries: non-existent habitId & wrong entryId must fail; valid entry CRUD succeeds
+    await assertFails(
+      setDoc(doc(okDb, 'users', 'u_ok', 'habitEntries', 'h_missing_2026-12-09'), {
+        userId: 'u_ok',
+        habitId: 'h_missing',
+        dateKey: '2026-12-09',
+        status: 'done',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(okDb, 'users', 'u_ok', 'habitEntries', 'wrong_entry_id'), {
+        userId: 'u_ok',
+        habitId: 'h_ok',
+        dateKey: '2026-12-09',
+        status: 'done',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    const entryRef = doc(okDb, 'users', 'u_ok', 'habitEntries', 'h_ok_2026-12-09');
+    await assertSucceeds(
+      setDoc(entryRef, {
+        userId: 'u_ok',
+        habitId: 'h_ok',
+        dateKey: '2026-12-09',
+        status: 'done',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(entryRef, {
+        status: 'half',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(deleteDoc(entryRef));
+    await assertSucceeds(deleteDoc(habitRef));
+
+    // Notes CRUD
+    const noteRef = doc(okDb, 'users', 'u_ok', 'notes', 'n_ok');
+    await assertSucceeds(
+      setDoc(noteRef, {
+        userId: 'u_ok',
+        title: 'عنوان',
+        content: 'محتوى اليومية',
+        dateKey: '2026-12-09',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(noteRef, {
+        title: 'عنوان محدث',
+        content: 'محتوى محدث',
+        dateKey: '2026-12-09',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(deleteDoc(noteRef));
+
+    // DailyMetrics CRUD
+    const metricRef = doc(okDb, 'users', 'u_ok', 'dailyMetrics', '2026-12-09');
+    await assertSucceeds(
+      setDoc(metricRef, {
+        userId: 'u_ok',
+        dateKey: '2026-12-09',
+        mood: 'calm',
+        energyLevel: 'high',
+        stressLevel: 'low',
+        gratitudeItems: [{ id: 'g1', text: 'الحمد لله' }],
+        moments: [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(metricRef, {
+        mood: 'grateful',
+        energyLevel: 'medium',
+        stressLevel: 'low',
+        gratitudeItems: [{ id: 'g1', text: 'الحمد لله' }],
+        moments: [{ id: 'm1', text: 'لحظة جميلة' }],
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(deleteDoc(metricRef));
+
+    // MonthlyGoals CRUD
+    const goalRef = doc(okDb, 'users', 'u_ok', 'monthlyGoals', 'goal_1');
+    await assertSucceeds(
+      setDoc(goalRef, {
+        userId: 'u_ok',
+        title: 'إنهاء كتاب',
+        monthKey: '2026-12',
+        completed: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(goalRef, {
+        completed: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(deleteDoc(goalRef));
   });
 });

@@ -12,9 +12,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasVerifiedEmail() {
+      return ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
+    }
+
     function isAdmin() {
       return isSignedIn()
-        && request.auth.token.email_verified == true
+        && hasVerifiedEmail()
         && ('email' in request.auth.token)
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'afnanva59@gmail.com';
@@ -45,22 +50,26 @@ service cloud.firestore {
     }
 
     function isVerifiedOwner(userId) {
-      return isOwner(userId) && request.auth.token.email_verified == true;
+      return isOwner(userId) && hasVerifiedEmail();
     }
 
     function userDocExists(userId) {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
 
-    function hasActiveLicense(userId) {
-      let userData = get(/databases/$(database)/documents/users/$(userId)).data;
-      return userDocExists(userId)
+    function hasActiveLicenseFields(userData) {
+      return userData != null
         && ('accountStatus' in userData)
         && userData.accountStatus == 'approved'
         && ('licenseStatus' in userData)
         && userData.licenseStatus == 'active'
         && ('licenseType' in userData)
         && userData.licenseType == 'lifetime';
+    }
+
+    function hasActiveLicense(userId) {
+      return userDocExists(userId)
+        && hasActiveLicenseFields(get(/databases/$(database)/documents/users/$(userId)).data);
     }
 
     function habitExists(userId, habitId) {
@@ -116,6 +125,80 @@ service cloud.firestore {
         && data.reviewNote is string && data.reviewNote.size() <= 400
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    // Tier 1 & Tier 2 helper: shared non-destructive legacy-field preservation & allowed-keys guard
+    // Equivalent to calling the preservation check separately per tier, while halving AST expression size.
+    function canAdminOrLegacyBackfillUser(userId, ex, inc) {
+      return (
+        (
+          isAdmin()
+          && (!('reviewedAt' in inc) || inc.reviewedAt == null || inc.reviewedAt == request.time)
+          && (inc.reviewedBy == '' || inc.reviewedBy.lower() == request.auth.token.email.lower())
+        )
+        || (
+          isVerifiedOwner(userId)
+          && !('accountStatus' in ex)
+          && inc.accountStatus == 'pending'
+          && inc.licenseType == 'none'
+          && inc.licenseStatus == 'inactive'
+          && inc.maxDevices == 2
+          && (!('reviewedAt' in inc) || inc.reviewedAt == null)
+          && inc.reviewedBy == ''
+          && inc.reviewNote == ''
+        )
+      )
+      && (!('displayName' in ex) || !(ex.displayName is string) || inc.displayName == ex.displayName)
+      && (!('email' in ex) || !(ex.email is string) || inc.email == ex.email)
+      && (!('photoURL' in ex) || !(ex.photoURL is string) || inc.photoURL == ex.photoURL)
+      // inc.preferences is already guaranteed valid by isValidUserProfile(inc, userId), so checking it again is redundant
+      && (!('preferences' in ex) || !isValidPreferences(ex.preferences) || inc.preferences == ex.preferences)
+      && inc.diff(ex).affectedKeys().hasOnly([
+        'uid', 'displayName', 'email', 'photoURL', 'preferences', 'createdAt',
+        'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
+        'reviewedAt', 'reviewedBy', 'reviewNote', 'updatedAt'
+      ]);
+    }
+
+    // Tier 3 helper: licensed owner updating only profile/preferences without touching review/license fields
+    function canLicensedOwnerUpdateUser(userId, ex, inc) {
+      let changed = inc.diff(ex).affectedKeys();
+      return isVerifiedOwner(userId)
+        && ('accountStatus' in ex)
+        && ex.accountStatus == 'approved'
+        && ('licenseStatus' in ex)
+        && ex.licenseStatus == 'active'
+        && ('licenseType' in ex)
+        && ex.licenseType == 'lifetime'
+        && inc.accountStatus == ex.accountStatus
+        && inc.licenseType == ex.licenseType
+        && inc.licenseStatus == ex.licenseStatus
+        && inc.maxDevices == ex.maxDevices
+        && inc.reviewedBy == ex.reviewedBy
+        && inc.reviewNote == ex.reviewNote
+        && (
+          (!('reviewedAt' in ex) && (!('reviewedAt' in inc) || inc.reviewedAt == null))
+          || (('reviewedAt' in ex) && ('reviewedAt' in inc) && inc.reviewedAt == ex.reviewedAt)
+        )
+        && (
+          changed.hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
+          || changed.hasOnly(['preferences', 'updatedAt'])
+          || changed.hasOnly(['displayName', 'preferences', 'updatedAt'])
+        );
+    }
+
+    function canUpdateUser(userId) {
+      let inc = request.resource.data;
+      let ex = resource.data;
+      return isValidId(userId)
+        && isValidUserProfile(inc, userId)
+        && (!('uid' in ex) || !(ex.uid is string) || ex.uid != userId || inc.uid == ex.uid)
+        && (!('createdAt' in ex) || !(ex.createdAt is timestamp) || inc.createdAt == ex.createdAt)
+        && inc.updatedAt == request.time
+        && (
+          canAdminOrLegacyBackfillUser(userId, ex, inc)
+          || canLicensedOwnerUpdateUser(userId, ex, inc)
+        );
     }
 
     function isValidDeviceSlot(data, userId, slotId) {
@@ -280,89 +363,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
-        && (
-          !('uid' in existing())
-          || !(existing().uid is string)
-          || existing().uid != userId
-          || incoming().uid == existing().uid
-        )
-        && (
-          !('createdAt' in existing())
-          || !(existing().createdAt is timestamp)
-          || incoming().createdAt == existing().createdAt
-        )
-        && incoming().updatedAt == request.time
-        && (
-          // Tier 1: Verified Admin updating review & lifetime license state (plus non-destructive missing-field backfill for legacy docs)
-          (
-            isAdmin()
-            && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null || incoming().reviewedAt == request.time)
-            && (incoming().reviewedBy == '' || incoming().reviewedBy.lower() == request.auth.token.email.lower())
-            && (!('displayName' in existing()) || !(existing().displayName is string) || incoming().displayName == existing().displayName)
-            && (!('email' in existing()) || !(existing().email is string) || incoming().email == existing().email)
-            && (!('photoURL' in existing()) || !(existing().photoURL is string) || incoming().photoURL == existing().photoURL)
-            && (
-              !('preferences' in existing())
-              || (isValidPreferences(existing().preferences) && incoming().preferences == existing().preferences)
-              || (!isValidPreferences(existing().preferences) && isValidPreferences(incoming().preferences))
-            )
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'uid', 'displayName', 'email', 'photoURL', 'preferences', 'createdAt',
-              'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
-              'reviewedAt', 'reviewedBy', 'reviewNote', 'updatedAt'
-            ])
-          )
-          // Tier 2: One-time legacy user backfill strictly to pending / inactive (no auto-grant, non-destructive to existing fields)
-          || (
-            isVerifiedOwner(userId)
-            && !('accountStatus' in existing())
-            && incoming().accountStatus == 'pending'
-            && incoming().licenseType == 'none'
-            && incoming().licenseStatus == 'inactive'
-            && incoming().maxDevices == 2
-            && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null)
-            && incoming().reviewedBy == ''
-            && incoming().reviewNote == ''
-            && (!('displayName' in existing()) || !(existing().displayName is string) || incoming().displayName == existing().displayName)
-            && (!('email' in existing()) || !(existing().email is string) || incoming().email == existing().email)
-            && (!('photoURL' in existing()) || !(existing().photoURL is string) || incoming().photoURL == existing().photoURL)
-            && (
-              !('preferences' in existing())
-              || (isValidPreferences(existing().preferences) && incoming().preferences == existing().preferences)
-              || (!isValidPreferences(existing().preferences) && isValidPreferences(incoming().preferences))
-            )
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'uid', 'displayName', 'email', 'photoURL', 'preferences', 'createdAt',
-              'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
-              'reviewedAt', 'reviewedBy', 'reviewNote', 'updatedAt'
-            ])
-          )
-          // Tier 3: Licensed owner updating only profile/preferences without touching review/license fields
-          || (
-            isVerifiedOwner(userId)
-            && ('accountStatus' in existing())
-            && existing().accountStatus == 'approved'
-            && existing().licenseStatus == 'active'
-            && existing().licenseType == 'lifetime'
-            && incoming().accountStatus == existing().accountStatus
-            && incoming().licenseType == existing().licenseType
-            && incoming().licenseStatus == existing().licenseStatus
-            && incoming().maxDevices == existing().maxDevices
-            && incoming().reviewedBy == existing().reviewedBy
-            && incoming().reviewNote == existing().reviewNote
-            && (
-              (!('reviewedAt' in existing()) && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null))
-              || (('reviewedAt' in existing()) && ('reviewedAt' in incoming()) && incoming().reviewedAt == existing().reviewedAt)
-            )
-            && (
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
-              || incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'updatedAt'])
-              || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferences', 'updatedAt'])
-            )
-          )
-        );
+      allow update: if canUpdateUser(userId);
 
       allow delete: if isValidId(userId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
 
