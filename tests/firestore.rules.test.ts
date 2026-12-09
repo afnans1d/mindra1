@@ -595,6 +595,20 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
 
+    // Authorized device heartbeat update: allowed fields (label, userAgentShort, lastSeenAt) succeed and deviceId stays unchanged
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1'), {
+        label: 'Mac • Chrome (Updated)',
+        userAgentShort: 'Mac/Chrome Updated',
+        lastSeenAt: serverTimestamp(),
+      })
+    );
+    const updatedSlotSnap = await assertSucceeds(getDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1')));
+    expect(updatedSlotSnap.exists()).toBe(true);
+    expect(updatedSlotSnap.data()?.deviceId).toBe('dev_one_123456');
+    expect(updatedSlotSnap.data()?.label).toBe('Mac • Chrome (Updated)');
+    expect(updatedSlotSnap.data()?.userAgentShort).toBe('Mac/Chrome Updated');
+
     // 3rd device (slot_3) fails
     await assertFails(
       setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_3'), {
@@ -622,11 +636,32 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     // Admin can remove/reset user device slot(s) cleanly
     await assertSucceeds(deleteDoc(doc(adminDb, 'users', 'u_ok', 'devices', 'slot_1')));
 
-    // Remaining device (slot_2) + user profile atomic batch deletion succeeds cleanly without orphan docs
+    // Re-occupy freed slot_1 so both slot_1 and slot_2 exist prior to full atomic account deletion
+    await assertSucceeds(
+      setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1'), {
+        userId: 'u_ok',
+        slotId: 'slot_1',
+        deviceId: 'dev_one_reclaimed',
+        label: 'Mac • Chrome',
+        userAgentShort: 'Mac',
+        createdAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      })
+    );
+
+    // Both devices (slot_1 + slot_2) + user profile atomic batch deletion succeeds cleanly without orphan docs
     const batch = writeBatch(ownerDb);
+    batch.delete(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1'));
     batch.delete(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_2'));
     batch.delete(doc(ownerDb, 'users', 'u_ok'));
     await assertSucceeds(batch.commit());
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      expect((await getDoc(doc(db, 'users', 'u_ok', 'devices', 'slot_1'))).exists()).toBe(false);
+      expect((await getDoc(doc(db, 'users', 'u_ok', 'devices', 'slot_2'))).exists()).toBe(false);
+      expect((await getDoc(doc(db, 'users', 'u_ok'))).exists()).toBe(false);
+    });
   });
 
   it('6. Unauthenticated & unverified users blocked cleanly (even without existing /users/{uid} doc) and strict cross-user isolation enforced', async () => {
@@ -924,5 +959,114 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
     await assertSucceeds(deleteDoc(goalRef));
+  });
+
+  it('8. Active licensed owner succeeds on real app getDocs queries for devices, habitEntries, notes, dailyMetrics, and monthlyGoals', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'users', 'u_list_ok'), {
+        uid: 'u_list_ok',
+        displayName: 'مستخدم استعلامات',
+        email: 'listok@example.com',
+        photoURL: '',
+        preferences: DEFAULT_PREFS,
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: Timestamp.fromMillis(1700000000000),
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: 'Verified',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_list_ok', 'devices', 'slot_1'), {
+        userId: 'u_list_ok',
+        slotId: 'slot_1',
+        deviceId: 'dev_list_123456',
+        label: 'Mac • Chrome',
+        userAgentShort: 'Mac',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        lastSeenAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_list_ok', 'habits', 'h_list_1'), {
+        userId: 'u_list_ok',
+        title: 'عادة',
+        description: '',
+        type: 'positive',
+        color: 'lavender',
+        frequencyType: 'daily',
+        targetDays: [],
+        weeklyTarget: 3,
+        isMain: false,
+        archived: false,
+        sortOrder: 0,
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_list_ok', 'habitEntries', 'h_list_1_2026-12-09'), {
+        userId: 'u_list_ok',
+        habitId: 'h_list_1',
+        dateKey: '2026-12-09',
+        status: 'done',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_list_ok', 'notes', 'n_list_1'), {
+        userId: 'u_list_ok',
+        title: 'ملاحظة',
+        content: 'محتوى',
+        dateKey: '2026-12-09',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_list_ok', 'dailyMetrics', '2026-12-09'), {
+        userId: 'u_list_ok',
+        dateKey: '2026-12-09',
+        mood: 'calm',
+        energyLevel: 'high',
+        stressLevel: 'low',
+        gratitudeItems: [],
+        moments: [],
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_list_ok', 'monthlyGoals', 'g_list_1'), {
+        userId: 'u_list_ok',
+        title: 'هدف شهري',
+        monthKey: '2026-12',
+        completed: false,
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+    });
+
+    const okDb = testEnv
+      .authenticatedContext('u_list_ok', { email: 'listok@example.com', email_verified: true })
+      .firestore();
+
+    const [devicesSnap, entriesSnap, notesSnap, metricsSnap, goalsSnap] = await Promise.all([
+      assertSucceeds(
+        getDocs(query(collection(okDb, 'users', 'u_list_ok', 'devices'), where('userId', '==', 'u_list_ok')))
+      ),
+      assertSucceeds(
+        getDocs(query(collection(okDb, 'users', 'u_list_ok', 'habitEntries'), where('userId', '==', 'u_list_ok')))
+      ),
+      assertSucceeds(
+        getDocs(query(collection(okDb, 'users', 'u_list_ok', 'notes'), where('userId', '==', 'u_list_ok')))
+      ),
+      assertSucceeds(
+        getDocs(query(collection(okDb, 'users', 'u_list_ok', 'dailyMetrics'), where('userId', '==', 'u_list_ok')))
+      ),
+      assertSucceeds(
+        getDocs(query(collection(okDb, 'users', 'u_list_ok', 'monthlyGoals'), where('userId', '==', 'u_list_ok')))
+      ),
+    ]);
+
+    expect(devicesSnap.size).toBe(1);
+    expect(entriesSnap.size).toBe(1);
+    expect(notesSnap.size).toBe(1);
+    expect(metricsSnap.size).toBe(1);
+    expect(goalsSnap.size).toBe(1);
   });
 });
