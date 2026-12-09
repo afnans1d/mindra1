@@ -14,12 +14,26 @@ import {
   isHabitDueOnDate,
 } from '../habitSchedule';
 import {
+  clearAllCalendarPlannerStores,
+  loadCalendarPlannerStore,
+  saveCalendarPlannerStore,
+} from '../calendarPlannerStorage';
+import {
   createInitialSyncStatus,
   enqueueMutation,
   getPendingMutations,
   removeMutation,
 } from '../sync/syncEngine';
-import { clearUserLocalStore, readUserStore, setActiveStorageUid, writeUserStore } from '../sync/offlineStore';
+import {
+  clearAllTourSeenFlags,
+  clearAllUserStores,
+  clearUserLocalStore,
+  hasSeenTourOnce,
+  markTourSeenOnce,
+  readUserStore,
+  setActiveStorageUid,
+  writeUserStore,
+} from '../sync/offlineStore';
 import type { MonthlyGoal } from '../../types/goals';
 import type { Habit, HabitEntry } from '../../types/habit';
 
@@ -288,6 +302,30 @@ describe('monthly goals & UID isolation / sync queue', () => {
     setActiveStorageUid('uid_B');
     expect(readUserStore('uid_A', 'note_draft_2026-11-30', null)).toBeNull();
     clearUserLocalStore('uid_B');
+
+    saveCalendarPlannerStore('uid_B', {
+      mode: 'both',
+      days: {
+        '2026-12-10': {
+          text: 'اختبار',
+          stickers: [],
+          strokes: [],
+          updatedAt: 1,
+        },
+      },
+      months: {},
+    });
+    markTourSeenOnce('uid_B');
+    writeUserStore('uid_B', 'hero_banner_v1', { mode: 'custom', dataUrl: 'data:image/jpeg;base64,abc' });
+
+    clearAllUserStores();
+    clearAllCalendarPlannerStores();
+    clearAllTourSeenFlags();
+    setActiveStorageUid(null);
+
+    expect(readUserStore('uid_B', 'hero_banner_v1', null)).toBeNull();
+    expect(loadCalendarPlannerStore('uid_B').days).toEqual({});
+    expect(hasSeenTourOnce('uid_B')).toBe(false);
   });
 });
 

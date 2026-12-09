@@ -123,3 +123,22 @@ export function clearTourSeenOnce(uid: string): void {
     // Ignore
   }
 }
+
+export function clearAllTourSeenFlags(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const prefix = 'mindra_guide_seen_once:';
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(prefix)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore
+  }
+}

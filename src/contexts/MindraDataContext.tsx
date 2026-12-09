@@ -129,6 +129,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         monthlyGoals: MonthlyGoal[];
       }>
     ) => {
+      if (!targetUid || activeUidRef.current !== targetUid) return;
       if (patch.habits) writeUserStore(targetUid, 'cache_habits', patch.habits);
       if (patch.entries) writeUserStore(targetUid, 'cache_entries', patch.entries);
       if (patch.notes) writeUserStore(targetUid, 'cache_notes', patch.notes);
@@ -322,6 +323,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const nextSortOrder =
         habits.length > 0 ? Math.max(...habits.map((h) => h.sortOrder)) + 1 : 0;
       const created = await createHabit(uid, values, nextSortOrder);
+      if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = [...prev, created].sort((a, b) => a.sortOrder - b.sortOrder);
         persistSnapshot(uid, { habits: next });
@@ -335,6 +337,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (habitId: string, values: HabitFormValues) => {
       if (!uid) return;
       await updateHabit(uid, habitId, values);
+      if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.map((h) =>
           h.id === habitId
@@ -358,6 +361,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (habitId: string, archived: boolean) => {
       if (!uid) return;
       await toggleHabitArchive(uid, habitId, archived);
+      if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.map((h) => (h.id === habitId ? { ...h, archived } : h));
         persistSnapshot(uid, { habits: next });
@@ -371,6 +375,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (habitId: string, isMain: boolean) => {
       if (!uid) return;
       await toggleHabitMain(uid, habitId, isMain);
+      if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.map((h) => (h.id === habitId ? { ...h, isMain } : h));
         persistSnapshot(uid, { habits: next });
@@ -384,6 +389,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (habitId: string, color: HabitColor) => {
       if (!uid) return;
       await updateHabitColor(uid, habitId, color);
+      if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.map((h) => (h.id === habitId ? { ...h, color } : h));
         persistSnapshot(uid, { habits: next });
@@ -426,6 +432,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (habitId: string) => {
       if (!uid) return;
       await deleteHabitWithEntries(uid, habitId);
+      if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.filter((h) => h.id !== habitId);
         persistSnapshot(uid, { habits: next });
@@ -482,6 +489,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         } else {
           await upsertHabitEntry(uid, habitId, dateKey, targetStatus, Boolean(existing));
         }
+        if (activeUidRef.current !== uid) return;
         setSyncStatus((prev) => ({
           ...prev,
           status: 'synced',
@@ -489,6 +497,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           errorMessage: null,
         }));
       } catch (err) {
+        if (activeUidRef.current !== uid) return;
         const queue = enqueueMutation(uid, {
           id: `entry:${entryId}`,
           kind: targetStatus === null ? 'habit_entry_delete' : 'habit_entry_set',
@@ -513,6 +522,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (payload: { title: string; content: string; dateKey: string }) => {
       if (!uid) throw new Error('يرجى تسجيل الدخول أولًا.');
       const created = await createNote(uid, payload);
+      if (activeUidRef.current !== uid) return created;
       setNotes((prev) => {
         const next = [created, ...prev].sort((a, b) =>
           a.dateKey !== b.dateKey ? (a.dateKey > b.dateKey ? -1 : 1) : 0
@@ -529,6 +539,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (noteId: string, payload: { title: string; content: string; dateKey: string }) => {
       if (!uid) return;
       await updateNote(uid, noteId, payload);
+      if (activeUidRef.current !== uid) return;
       setNotes((prev) => {
         const next = prev.map((n) =>
           n.id === noteId
@@ -552,6 +563,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (noteId: string) => {
       if (!uid) return;
       await deleteNote(uid, noteId);
+      if (activeUidRef.current !== uid) return;
       setNotes((prev) => {
         const next = prev.filter((n) => n.id !== noteId);
         persistSnapshot(uid, { notes: next });
@@ -604,6 +616,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           { ...payload, energyLevel, stressLevel },
           Boolean(existing)
         );
+        if (activeUidRef.current !== uid) return;
         setSyncStatus((prev) => ({
           ...prev,
           status: 'synced',
@@ -611,6 +624,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           errorMessage: null,
         }));
       } catch (err) {
+        if (activeUidRef.current !== uid) return;
         const queue = enqueueMutation(uid, {
           id: `metric:${dateKey}`,
           kind: 'daily_metric_upsert',
@@ -641,6 +655,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (monthKey: string, title: string) => {
       if (!uid) return;
       const created = await createMonthlyGoal(uid, monthKey, title);
+      if (activeUidRef.current !== uid) return;
       setMonthlyGoals((prev) => {
         const next = [...prev, created];
         persistSnapshot(uid, { monthlyGoals: next });
@@ -654,6 +669,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (goalId: string, updates: { title?: string; completed?: boolean }) => {
       if (!uid) return;
       await updateMonthlyGoal(uid, goalId, updates);
+      if (activeUidRef.current !== uid) return;
       setMonthlyGoals((prev) => {
         const next = prev.map((g) =>
           g.id === goalId
@@ -676,6 +692,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (goalId: string) => {
       if (!uid) return;
       await deleteMonthlyGoal(uid, goalId);
+      if (activeUidRef.current !== uid) return;
       setMonthlyGoals((prev) => {
         const next = prev.filter((g) => g.id !== goalId);
         persistSnapshot(uid, { monthlyGoals: next });

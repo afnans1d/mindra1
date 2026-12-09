@@ -3,6 +3,7 @@ import {
   deleteUser,
   EmailAuthProvider,
   reauthenticateWithCredential,
+  reauthenticateWithPopup,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -18,6 +19,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   query,
   serverTimestamp,
   setDoc,
@@ -26,10 +28,16 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
+import {
+  clearAllCalendarPlannerStores,
+  clearCalendarPlannerStore,
+} from '../lib/calendarPlannerStorage';
 import { auth, db, ensureFirestoreOnline, googleProvider } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreError';
 import { DEFAULT_COLOR_THEME, isValidColorThemeId } from '../lib/themePalettes';
 import {
+  clearAllTourSeenFlags,
+  clearAllUserStores,
   clearTourSeenOnce,
   clearUserLocalStore,
   setActiveStorageUid,
@@ -99,6 +107,8 @@ export async function signOutUser(uid?: string): Promise<void> {
   if (uid) {
     clearUserLocalStore(uid);
   }
+  clearAllUserStores();
+  setActiveStorageUid(null);
   if (auth) {
     await signOut(auth);
   }
@@ -272,12 +282,10 @@ function isSessionLikelyStaleForDelete(user: User): boolean {
 }
 
 /**
- * Deletes all user data from Firestore in client batches (Spark-compatible, no Cloud Functions),
- * clears all local storage and one-time onboarding flags, deletes the Firebase Auth account when
- * allowed by session freshness (without popping up a Google account chooser), and signs out cleanly.
- *
- * For Email/Password accounts whose session is stale, requests password re-auth BEFORE wiping
- * Firestore data so `deleteUser` succeeds and the exact email can be re-registered immediately.
+ * Deletes all user data from Firestore in server-verified client batches, clears all local
+ * storage (including uploaded hero banners, drafts, offline cache, onboarding flags, and
+ * calendar planner boxes), re-authenticates if the session is stale, deletes the Firebase Auth
+ * account itself, and signs out cleanly.
  */
 export async function deleteUserAccountAndData(user: User, password?: string): Promise<void> {
   let activeUser = auth?.currentUser ?? user;
@@ -292,6 +300,9 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
     const err = new Error('auth/requires-recent-login') as Error & { code: string };
     err.code = 'auth/requires-recent-login';
     throw err;
+  } else if (hasGoogle && googleProvider && isSessionLikelyStaleForDelete(activeUser)) {
+    const res = await reauthenticateWithPopup(activeUser, googleProvider);
+    activeUser = res.user;
   }
 
   const uid = activeUser.uid;
@@ -309,17 +320,24 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
     for (const colName of subcollections) {
       const colPath = `users/${uid}/${colName}`;
       try {
-        const snap = await getDocs(
-          query(collection(db, 'users', uid, colName), where('userId', '==', uid))
-        );
-        const docs = snap.docs;
-        for (let i = 0; i < docs.length; i += 400) {
-          const batch = writeBatch(db);
-          const chunk = docs.slice(i, i + 400);
-          for (const d of chunk) {
-            batch.delete(d.ref);
+        const q = query(collection(db, 'users', uid, colName), where('userId', '==', uid));
+        for (let pass = 0; pass < 20; pass += 1) {
+          let snap;
+          try {
+            snap = await getDocsFromServer(q);
+          } catch {
+            snap = await getDocs(q);
           }
-          await batch.commit();
+          if (snap.empty) break;
+          const docs = snap.docs;
+          for (let i = 0; i < docs.length; i += 400) {
+            const batch = writeBatch(db);
+            const chunk = docs.slice(i, i + 400);
+            for (const d of chunk) {
+              batch.delete(d.ref);
+            }
+            await batch.commit();
+          }
         }
       } catch (error) {
         const code = getAuthErrorCode(error).toLowerCase();
@@ -343,16 +361,21 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
     await deleteUser(activeUser);
   } catch (error) {
     const code = getAuthErrorCode(error);
-    // For Google-only accounts on an older session, skip popping up a Google account chooser:
-    // all Firestore data, user profile doc, and local caches are already wiped above, so signing
-    // out immediately ends the session and any future Google login creates a fresh profile cleanly.
-    if (!(code === 'auth/requires-recent-login' && hasGoogle && !hasPassword)) {
+    if (code === 'auth/requires-recent-login' && hasGoogle && googleProvider) {
+      const res = await reauthenticateWithPopup(activeUser, googleProvider);
+      activeUser = res.user;
+      await deleteUser(activeUser);
+    } else {
       throw error;
     }
   }
 
   clearUserLocalStore(uid);
+  clearAllUserStores();
+  clearCalendarPlannerStore(uid);
+  clearAllCalendarPlannerStores();
   clearTourSeenOnce(uid);
+  clearAllTourSeenFlags();
   setActiveStorageUid(null);
 
   if (auth) {

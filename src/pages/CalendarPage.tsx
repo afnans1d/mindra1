@@ -183,6 +183,7 @@ export const CalendarPage: React.FC = () => {
       : gregorianMonthKey === todayMonthKey;
 
   const handleSaveDayPlan = (dateKey: string, nextPlan: CalendarDayPlan) => {
+    if (dateKey < todayKey) return;
     updateStore((prev) => {
       const nextDays = { ...prev.days };
       if (!hasDayPlanContent(nextPlan)) {
@@ -195,6 +196,7 @@ export const CalendarPage: React.FC = () => {
   };
 
   const handleClearDayPlan = (dateKey: string) => {
+    if (dateKey < todayKey) return;
     updateStore((prev) => {
       const nextDays = { ...prev.days };
       delete nextDays[dateKey];
@@ -203,6 +205,7 @@ export const CalendarPage: React.FC = () => {
   };
 
   const handleBoxTap = (dateKey: string) => {
+    if (dateKey < todayKey) return;
     setEditingDateKey(dateKey);
   };
 
@@ -651,6 +654,7 @@ export const CalendarPage: React.FC = () => {
                   }
 
                   const dateKey = cell.dateKey;
+                  const isPastDay = dateKey < todayKey;
                   const plan = store.days[dateKey];
                   const harmony = getSwatchHarmony(plan?.boxTint);
                   const hasNoteDot = journaledDates.has(dateKey);
@@ -670,40 +674,72 @@ export const CalendarPage: React.FC = () => {
                     Math.min(18, Math.round(userFontSize * 1.05 * 10) / 10)
                   );
 
+                  const pastCellBg = isDark ? '#161619' : '#E7E7EB';
+
                   return (
                     <div
                       key={dateKey}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => handleBoxTap(dateKey)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          handleBoxTap(dateKey);
-                        }
-                      }}
-                      aria-label={dateKey}
+                      role={isPastDay ? undefined : 'button'}
+                      tabIndex={isPastDay ? -1 : 0}
+                      aria-disabled={isPastDay || undefined}
+                      onClick={isPastDay ? undefined : () => handleBoxTap(dateKey)}
+                      onKeyDown={
+                        isPastDay
+                          ? undefined
+                          : (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleBoxTap(dateKey);
+                              }
+                            }
+                      }
+                      aria-label={
+                        isPastDay
+                          ? `${dateKey} (${t('يوم منتهٍ', 'Ended day')})`
+                          : dateKey
+                      }
                       style={{
                         backgroundColor: harmony
                           ? isDark
                             ? harmony.boxBgDark
                             : harmony.boxBgLight
-                          : isDark
-                            ? '#1A1A1E'
-                            : '#FFFFFF',
-                        boxShadow: harmony
-                          ? 'none'
-                          : isDark
-                            ? 'inset 0 0 0 1px rgba(255,255,255,0.06)'
-                            : 'inset 0 0 0 1px rgba(0,0,0,0.055)',
+                          : isPastDay
+                            ? pastCellBg
+                            : isDark
+                              ? '#1A1A1E'
+                              : '#FFFFFF',
+                        boxShadow: isPastDay
+                          ? isDark
+                            ? 'inset 0 0 0 1px rgba(255,255,255,0.04)'
+                            : 'inset 0 0 0 1px rgba(0,0,0,0.06)'
+                          : harmony
+                            ? 'none'
+                            : isDark
+                              ? 'inset 0 0 0 1px rgba(255,255,255,0.06)'
+                              : 'inset 0 0 0 1px rgba(0,0,0,0.055)',
                         touchAction: 'manipulation',
                       }}
-                      className={`group relative flex flex-col justify-between text-start overflow-hidden transition-all select-none outline-none focus-visible:ring-2 focus-visible:ring-[var(--text-primary)] ${boxSizeClass} ${
-                        harmony
-                          ? 'cursor-pointer hover:brightness-[0.97]'
-                          : 'cursor-pointer hover:bg-[#FAFAFA] dark:hover:bg-white/[0.04]'
+                      className={`group relative flex flex-col justify-between text-start overflow-hidden transition-all select-none outline-none ${boxSizeClass} ${
+                        isPastDay
+                          ? 'cursor-not-allowed'
+                          : harmony
+                            ? 'cursor-pointer hover:brightness-[0.97] focus-visible:ring-2 focus-visible:ring-[var(--text-primary)]'
+                            : 'cursor-pointer hover:bg-[#FAFAFA] dark:hover:bg-white/[0.04] focus-visible:ring-2 focus-visible:ring-[var(--text-primary)]'
                       }`}
                     >
+                      {/* Plain Solid Grey Overlay for Past / Ended Days (only needed when tinted) */}
+                      {isPastDay && harmony && (
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            backgroundColor: isDark
+                              ? 'rgba(20, 20, 24, 0.78)'
+                              : 'rgba(229, 229, 234, 0.78)',
+                          }}
+                          className="absolute inset-0 z-30 pointer-events-none"
+                        />
+                      )}
+
                       {/* Freehand Highlighter / Pen SVG Overlay (preserves aspect ratio cleanly) */}
                       {strokes.length > 0 && (
                         <svg
@@ -712,7 +748,7 @@ export const CalendarPage: React.FC = () => {
                           aria-hidden="true"
                           className={`absolute inset-0 h-full w-full pointer-events-none z-10 ${
                             isDark ? '' : 'mix-blend-multiply'
-                          }`}
+                          } ${isPastDay ? 'grayscale opacity-50' : ''}`}
                         >
                           {strokes.map((stroke) => (
                             <path
@@ -730,7 +766,11 @@ export const CalendarPage: React.FC = () => {
                       )}
 
                       {/* Top Row: Crisp Corner Day Numbers */}
-                      <div className="relative z-20 flex items-center justify-between gap-0.5 pointer-events-none shrink-0">
+                      <div
+                        className={`relative z-20 flex items-center justify-between gap-0.5 pointer-events-none shrink-0 ${
+                          isPastDay ? 'grayscale opacity-55' : ''
+                        }`}
+                      >
                         <span
                           className={`inline-flex items-center justify-center rounded-full font-extrabold tabular-nums leading-none transition-colors ${
                             mobileWideSheet
@@ -798,7 +838,11 @@ export const CalendarPage: React.FC = () => {
                       </div>
 
                       {/* Center Note Text (never overflows or stretches row height) */}
-                      <div className="relative z-20 flex-1 min-h-0 flex items-center justify-center px-0.5 overflow-hidden pointer-events-none">
+                      <div
+                        className={`relative z-20 flex-1 min-h-0 flex items-center justify-center px-0.5 overflow-hidden pointer-events-none ${
+                          isPastDay ? 'grayscale opacity-55' : ''
+                        }`}
+                      >
                         {plan?.text.trim() ? (
                           <p
                             className={`w-full text-center font-medium leading-[1.25] overflow-hidden ${
@@ -849,7 +893,9 @@ export const CalendarPage: React.FC = () => {
                                     )}px)`,
                                 transform: 'translate(-50%, -50%)',
                               }}
-                              className="absolute z-20 leading-none pointer-events-none select-none"
+                              className={`absolute z-20 leading-none pointer-events-none select-none ${
+                                isPastDay ? 'grayscale opacity-50' : ''
+                              }`}
                             >
                               {emoji}
                             </span>
@@ -869,7 +915,9 @@ export const CalendarPage: React.FC = () => {
                                 }
                               : undefined
                           }
-                          className={`absolute bottom-1 start-1 sm:bottom-1.5 sm:start-1.5 z-20 h-1 w-1 sm:h-1.5 sm:w-1.5 rounded-full opacity-55 pointer-events-none ${
+                          className={`absolute bottom-1 start-1 sm:bottom-1.5 sm:start-1.5 z-20 h-1 w-1 sm:h-1.5 sm:w-1.5 rounded-full pointer-events-none ${
+                            isPastDay ? 'opacity-35 grayscale' : 'opacity-55'
+                          } ${
                             harmony ? '' : 'bg-[var(--text-muted)]'
                           }`}
                         />

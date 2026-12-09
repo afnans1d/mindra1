@@ -492,8 +492,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
                 </p>
                 <p className="text-[var(--text-secondary)]">
                   {t(
-                    'سيقوم التطبيق بحذف بيانات حسابك بالكامل (العادات، السجلات، اليوميات، والمقاييس اليومية) ثم حذف حساب المصادقة. إذا مضى وقت طويل على تسجيل الدخول قد يطلب النظام إعادة تسجيل الدخول أولًا.',
-                    'All of your habits, logs, journal notes, and daily metrics will be deleted along with your authentication account. If you signed in a while ago, you may need to re-authenticate first.'
+                    'سيقوم التطبيق بحذف بيانات حسابك بالكامل (العادات، السجلات، اليوميات، التقويم، صورة الهيدر، والمقاييس اليومية) ثم حذف حساب المصادقة. إذا مضى وقت طويل على تسجيل الدخول قد يطلب النظام إعادة تسجيل الدخول أولًا.',
+                    'All of your habits, logs, journal notes, calendar plans, custom header, and daily metrics will be deleted along with your authentication account. If you signed in a while ago, you may need to re-authenticate first.'
                   )}
                 </p>
               </div>

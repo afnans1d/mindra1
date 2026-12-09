@@ -382,6 +382,34 @@ export function saveCalendarPlannerStore(
   }
 }
 
+export function clearCalendarPlannerStore(uid?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(getStorageKey(uid));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function clearAllCalendarPlannerStores(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const prefix = 'mindra:calendar_planner:';
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(prefix)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 /**
  * Downsamples dense pointer samples in normalized 0..1 coordinates to keep strokes smooth and compact.
  */

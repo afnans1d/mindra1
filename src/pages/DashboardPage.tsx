@@ -632,6 +632,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
   }, [draftKey, noteContent, uid]);
 
   const flushNoteSave = async (rawText: string) => {
+    if (!uid) return;
     const clean = rawText.trim();
     if (clean === lastSavedNoteTextRef.current.trim()) return;
     if (!clean && !activeNoteIdRef.current) return;
@@ -673,13 +674,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
   };
 
   useEffect(() => {
+    if (!uid) return;
     if (noteContent.trim() === lastSavedNoteTextRef.current.trim()) return;
     const timer = window.setTimeout(() => {
       void flushNoteSave(noteContent);
     }, 850);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [noteContent, selectedJournalDateKey]);
+  }, [noteContent, selectedJournalDateKey, uid]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1012,27 +1014,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                   </th>
                   {monthDates.map((dk) => {
                     const dayNum = Number(dk.slice(8, 10));
-                    const isToday = dk === todayKey;
                     return (
                       <th
                         key={dk}
-                        style={
-                          isToday
-                            ? {
-                                backgroundColor: isDark
-                                  ? 'rgba(118, 221, 255, 0.18)'
-                                  : 'rgba(118, 221, 255, 0.30)',
-                                color: isDark ? '#76DDFF' : '#0A6F91',
-                              }
-                            : undefined
-                        }
                         className={`px-1 sm:px-1.5 py-3 sm:py-3.5 text-center font-bold tabular-nums min-w-[42px] sm:min-w-[48px] border-b ${
                           isRtl ? 'border-l' : 'border-r'
-                        } border-[var(--border-hairline)] ${
-                          isToday
-                            ? ''
-                            : 'bg-[var(--bg-surface-subtle)]/55 text-[var(--text-primary)]'
-                        }`}
+                        } border-[var(--border-hairline)] bg-[var(--bg-surface-subtle)]/55 text-[var(--text-primary)]`}
                       >
                         {dayNum}
                       </th>
@@ -1188,7 +1175,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                           const status = entryMap.get(`${habit.id}_${dk}`)?.status;
                           const isSelectedCell =
                             selectedCell?.habit.id === habit.id && selectedCell?.dateKey === dk;
-                          const isToday = dk === todayKey;
                           const dayCellBorder = `${rowBottomBorder} ${cellSideBorder} border-[var(--border-hairline)]`;
                           const dayNum = Number(dk.slice(8, 10));
 
@@ -1196,15 +1182,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                             return (
                               <td
                                 key={dk}
-                                style={
-                                  isToday
-                                    ? {
-                                        backgroundColor: isDark
-                                          ? 'rgba(118, 221, 255, 0.09)'
-                                          : 'rgba(180, 227, 233, 0.30)',
-                                      }
-                                    : undefined
-                                }
                                 className={`px-1 sm:px-1.5 py-2 sm:py-2.5 text-center ${dayCellBorder}`}
                               >
                                 <button
@@ -1257,15 +1234,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                           return (
                             <td
                               key={dk}
-                              style={
-                                isToday
-                                  ? {
-                                      backgroundColor: isDark
-                                        ? 'rgba(118, 221, 255, 0.09)'
-                                        : 'rgba(180, 227, 233, 0.30)',
-                                    }
-                                  : undefined
-                              }
                               className={`px-1 sm:px-1.5 py-2 sm:py-2.5 text-center ${dayCellBorder}`}
                             >
                               <button
