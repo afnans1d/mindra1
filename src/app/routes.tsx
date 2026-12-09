@@ -5,6 +5,8 @@ import { useLocale } from '../contexts/LocaleContext';
 import { useMindraData } from '../contexts/MindraDataContext';
 import { useAuth } from '../hooks/useAuth';
 import { firebaseMissingKeys } from '../lib/firebase';
+import { AccountStatusPage } from '../pages/AccountStatusPage';
+import { AdminPage } from '../pages/AdminPage';
 import { CalendarPage } from '../pages/CalendarPage';
 import { DashboardPage } from '../pages/DashboardPage';
 import { LoginPage } from '../pages/LoginPage';
@@ -18,6 +20,9 @@ export const MindraRoutes: React.FC = () => {
     user,
     profile,
     needsEmailVerification,
+    isAdmin,
+    canAccessAppData,
+    deviceVerification,
     firebaseReady,
     authError,
     refreshSession,
@@ -46,6 +51,14 @@ export const MindraRoutes: React.FC = () => {
       setPreAuthScreen('login');
     }
   }, [user]);
+
+  useEffect(() => {
+    if (!canAccessAppData && isAdmin) {
+      setActiveRoute('admin');
+    } else if (canAccessAppData && activeRoute === 'admin' && !isAdmin) {
+      setActiveRoute('dashboard');
+    }
+  }, [activeRoute, canAccessAppData, isAdmin]);
 
   if (!authReady) {
     return (
@@ -106,28 +119,70 @@ export const MindraRoutes: React.FC = () => {
     );
   }
 
+  if (!profile) {
+    return (
+      <BrandLoader
+        fullScreen
+        size="lg"
+        label={t('جارٍ التحقق من حالة الحساب...', 'Checking account status...')}
+      />
+    );
+  }
+
+  // Wait cleanly during initial device check for non-admin approved users so UI doesn't flicker
+  if (!canAccessAppData) {
+    if (isAdmin) {
+      return (
+        <AppShell
+          activeRoute="admin"
+          onNavigate={setActiveRoute}
+          syncStatus={syncStatus}
+          onRetrySync={() => void flushPendingQueue()}
+        >
+          <AdminPage />
+        </AppShell>
+      );
+    }
+
+    if (deviceVerification.state === 'checking') {
+      return (
+        <BrandLoader
+          fullScreen
+          size="lg"
+          label={t('جارٍ التحقق من الترخيص والجهاز...', 'Verifying license & device...')}
+        />
+      );
+    }
+
+    return <AccountStatusPage />;
+  }
+
   const handleOpenDailyJournalOnHome = (dateKey?: string) => {
     setJournalJumpSignal({ dateKey, nonce: Date.now() });
     setActiveRoute('dashboard');
   };
 
+  const resolvedRoute: AppRouteKey =
+    activeRoute === 'admin' && !isAdmin ? 'dashboard' : activeRoute;
+
   return (
     <AppShell
-      activeRoute={activeRoute}
+      activeRoute={resolvedRoute}
       onNavigate={setActiveRoute}
       syncStatus={syncStatus}
       onRetrySync={() => void flushPendingQueue()}
     >
-      {activeRoute === 'dashboard' && (
+      {resolvedRoute === 'dashboard' && (
         <DashboardPage journalJumpSignal={journalJumpSignal} />
       )}
-      {activeRoute === 'stats' && (
+      {resolvedRoute === 'stats' && (
         <StatsPage onWriteOnHome={handleOpenDailyJournalOnHome} />
       )}
-      {activeRoute === 'calendar' && <CalendarPage />}
-      {activeRoute === 'settings' && (
+      {resolvedRoute === 'calendar' && <CalendarPage />}
+      {resolvedRoute === 'settings' && (
         <SettingsPage onShowGuide={() => setActiveRoute('dashboard')} />
       )}
+      {resolvedRoute === 'admin' && isAdmin && <AdminPage />}
     </AppShell>
   );
 };

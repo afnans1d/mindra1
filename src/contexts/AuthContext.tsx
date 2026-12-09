@@ -1,5 +1,6 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { isAdminIdentity } from '../lib/adminConfig';
 import { auth, isFirebaseConfigured, testFirestoreConnection } from '../lib/firebase';
 import { toArabicErrorMessage } from '../lib/firestoreError';
 import { setActiveStorageUid } from '../lib/sync/offlineStore';
@@ -8,10 +9,20 @@ import {
   ensureUserProfile,
   reloadCurrentUser,
   signOutUser,
+  subscribeUserProfile,
   updateUserDisplayName,
   updateUserPreferences,
 } from '../services/authService';
-import type { UserPreferences, UserProfile } from '../types/user';
+import {
+  getOrCreateBrowserDeviceId,
+  verifyOrRegisterDevice,
+  type DeviceVerificationResult,
+} from '../services/licenseDeviceService';
+import {
+  isProfileApprovedAndLicensed,
+  type UserPreferences,
+  type UserProfile,
+} from '../types/user';
 import { useLocale } from './LocaleContext';
 import { useTheme } from './ThemeContext';
 
@@ -22,10 +33,15 @@ interface AuthContextValue {
   isNewAccount: boolean;
   consumeNewAccountFlag: () => void;
   needsEmailVerification: boolean;
+  isAdmin: boolean;
+  isApprovedAndLicensed: boolean;
+  deviceVerification: DeviceVerificationResult;
+  canAccessAppData: boolean;
   firebaseReady: boolean;
   connectionState: 'checking' | 'online' | 'offline' | 'unconfigured';
   authError: string | null;
   refreshSession: () => Promise<void>;
+  recheckDeviceAccess: () => Promise<void>;
   saveDisplayName: (name: string) => Promise<void>;
   savePreferences: (prefs: UserPreferences) => Promise<void>;
   deleteAccount: (password?: string) => Promise<void>;
@@ -33,6 +49,15 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function createIdleDeviceResult(): DeviceVerificationResult {
+  return {
+    state: 'idle',
+    currentDeviceId: getOrCreateBrowserDeviceId(),
+    activeSlotId: null,
+    slots: [],
+  };
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { setTheme, setColorTheme } = useTheme();
@@ -42,9 +67,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isNewAccount, setIsNewAccount] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [deviceVerification, setDeviceVerification] = useState<DeviceVerificationResult>(
+    createIdleDeviceResult
+  );
   const [connectionState, setConnectionState] = useState<
     'checking' | 'online' | 'offline' | 'unconfigured'
   >(isFirebaseConfigured ? 'checking' : 'unconfigured');
+
+  const deviceCheckSeqRef = useRef(0);
+  const verifiedUidRef = useRef<string | null>(null);
+  const activeUidRef = useRef<string | null>(null);
+
+  const applyProfileVisualPrefs = useCallback(
+    (userProfile: UserProfile) => {
+      if (userProfile.preferences.theme) {
+        setTheme(userProfile.preferences.theme);
+      }
+      if (userProfile.preferences.colorTheme) {
+        setColorTheme(userProfile.preferences.colorTheme);
+      }
+      if (userProfile.preferences.locale === 'ar' || userProfile.preferences.locale === 'en') {
+        setLocale(userProfile.preferences.locale);
+      }
+    },
+    [setColorTheme, setLocale, setTheme]
+  );
 
   useEffect(() => {
     let active = true;
@@ -56,14 +103,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
+  const runDeviceVerification = useCallback(async (uid: string, showCheckingState = true) => {
+    const seq = ++deviceCheckSeqRef.current;
+    if (showCheckingState) {
+      setDeviceVerification((prev) => ({
+        ...prev,
+        state: 'checking',
+        errorMessage: undefined,
+      }));
+    }
+    const result = await verifyOrRegisterDevice(uid);
+    if (deviceCheckSeqRef.current !== seq || activeUidRef.current !== uid) {
+      return;
+    }
+    if (result.state === 'authorized') {
+      verifiedUidRef.current = uid;
+    } else {
+      verifiedUidRef.current = null;
+    }
+    setDeviceVerification(result);
+  }, []);
+
   const hydrateUser = useCallback(
     async (firebaseUser: User | null) => {
       setActiveStorageUid(firebaseUser?.uid ?? null);
+      activeUidRef.current = firebaseUser?.uid ?? null;
+
       if (!firebaseUser) {
+        verifiedUidRef.current = null;
         setUser(null);
         setProfile(null);
         setIsNewAccount(false);
         setAuthError(null);
+        setDeviceVerification(createIdleDeviceResult());
         setAuthReady(true);
         return;
       }
@@ -74,18 +146,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const { profile: userProfile, isNewAccount: createdNow } =
           await ensureUserProfile(firebaseUser);
+        if (activeUidRef.current !== firebaseUser.uid) return;
         setProfile(userProfile);
         if (createdNow) {
           setIsNewAccount(true);
         }
-        if (userProfile.preferences.theme) {
-          setTheme(userProfile.preferences.theme);
-        }
-        if (userProfile.preferences.colorTheme) {
-          setColorTheme(userProfile.preferences.colorTheme);
-        }
-        if (userProfile.preferences.locale === 'ar' || userProfile.preferences.locale === 'en') {
-          setLocale(userProfile.preferences.locale);
+        applyProfileVisualPrefs(userProfile);
+
+        if (firebaseUser.emailVerified && isProfileApprovedAndLicensed(userProfile)) {
+          await runDeviceVerification(firebaseUser.uid, verifiedUidRef.current !== firebaseUser.uid);
+        } else {
+          verifiedUidRef.current = null;
+          setDeviceVerification(createIdleDeviceResult());
         }
       } catch (error) {
         setAuthError(toArabicErrorMessage(error));
@@ -93,7 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthReady(true);
       }
     },
-    [setColorTheme, setLocale, setTheme]
+    [applyProfileVisualPrefs, runDeviceVerification]
   );
 
   useEffect(() => {
@@ -111,35 +183,74 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [hydrateUser]);
 
+  // Live Firestore profile subscription so Admin approval, rejection, suspension, or revocation reflects immediately
+  useEffect(() => {
+    if (!isFirebaseConfigured || !user || !user.emailVerified) return;
+
+    const unsubscribe = subscribeUserProfile(
+      user,
+      (liveProfile) => {
+        if (activeUidRef.current !== user.uid) return;
+        setProfile(liveProfile);
+
+        if (isProfileApprovedAndLicensed(liveProfile)) {
+          if (verifiedUidRef.current !== user.uid) {
+            void runDeviceVerification(user.uid, true);
+          }
+        } else {
+          verifiedUidRef.current = null;
+          setDeviceVerification(createIdleDeviceResult());
+        }
+      },
+      () => {
+        // Ignore transient offline listener warnings; existing state handles retry
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [runDeviceVerification, user]);
+
   useEffect(() => {
     if (!isFirebaseConfigured) return;
     const handleOnline = () => {
       void testFirestoreConnection().then((state) => setConnectionState(state));
-      if (auth?.currentUser && !profile) {
-        void hydrateUser(auth.currentUser);
+      const currentUser = auth?.currentUser;
+      if (!currentUser) return;
+      if (!profile) {
+        void hydrateUser(currentUser);
+      } else if (currentUser.emailVerified && isProfileApprovedAndLicensed(profile)) {
+        void runDeviceVerification(currentUser.uid, false);
       }
     };
     window.addEventListener('online', handleOnline);
     return () => {
       window.removeEventListener('online', handleOnline);
     };
-  }, [hydrateUser, profile]);
+  }, [hydrateUser, profile, runDeviceVerification]);
 
   const refreshSession = useCallback(async () => {
     const state = await testFirestoreConnection();
     setConnectionState(state);
     if (!auth?.currentUser) return;
     const updated = await reloadCurrentUser(auth.currentUser);
+    verifiedUidRef.current = null;
     await hydrateUser(updated);
   }, [hydrateUser]);
 
+  const recheckDeviceAccess = useCallback(async () => {
+    if (!user || !user.emailVerified || !isProfileApprovedAndLicensed(profile)) return;
+    await runDeviceVerification(user.uid, true);
+  }, [profile, runDeviceVerification, user]);
+
   const saveDisplayName = useCallback(
     async (name: string) => {
-      if (!user) return;
+      if (!user || !user.emailVerified || !isProfileApprovedAndLicensed(profile)) return;
       const saved = await updateUserDisplayName(user, name);
       setProfile((prev) => (prev ? { ...prev, displayName: saved } : prev));
     },
-    [user]
+    [profile, user]
   );
 
   const savePreferences = useCallback(
@@ -152,11 +263,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLocale(prefs.locale);
       }
       setProfile((prev) => (prev ? { ...prev, preferences: prefs } : prev));
-      if (user && user.emailVerified) {
+      if (user && user.emailVerified && isProfileApprovedAndLicensed(profile)) {
         await updateUserPreferences(user.uid, prefs);
       }
     },
-    [setColorTheme, setLocale, setTheme, user]
+    [profile, setColorTheme, setLocale, setTheme, user]
   );
 
   const consumeNewAccountFlag = useCallback(() => {
@@ -168,24 +279,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const targetUser = auth?.currentUser ?? user;
       if (!targetUser) return;
       await deleteUserAccountAndData(targetUser, password);
+      verifiedUidRef.current = null;
+      activeUidRef.current = null;
       setProfile(null);
       setUser(null);
       setIsNewAccount(false);
       setAuthError(null);
+      setDeviceVerification(createIdleDeviceResult());
     },
     [user]
   );
 
   const logout = useCallback(async () => {
     const uid = user?.uid;
+    verifiedUidRef.current = null;
+    activeUidRef.current = null;
     setProfile(null);
     setUser(null);
     setIsNewAccount(false);
     setAuthError(null);
+    setDeviceVerification(createIdleDeviceResult());
     await signOutUser(uid);
   }, [user]);
 
   const needsEmailVerification = Boolean(user && !user.emailVerified);
+  const isAdmin = isAdminIdentity(user);
+  const isApprovedAndLicensed = isProfileApprovedAndLicensed(profile);
+  const canAccessAppData = Boolean(
+    user &&
+      !needsEmailVerification &&
+      isApprovedAndLicensed &&
+      deviceVerification.state === 'authorized'
+  );
 
   return (
     <AuthContext.Provider
@@ -196,10 +321,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isNewAccount,
         consumeNewAccountFlag,
         needsEmailVerification,
+        isAdmin,
+        isApprovedAndLicensed,
+        deviceVerification,
+        canAccessAppData,
         firebaseReady: isFirebaseConfigured,
         connectionState,
         authError,
         refreshSession,
+        recheckDeviceAccess,
         saveDisplayName,
         savePreferences,
         deleteAccount,

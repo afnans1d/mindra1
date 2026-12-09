@@ -1,0 +1,885 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const ROOT = path.resolve(__dirname, '../../..');
+const RULES_PATH = path.join(ROOT, 'firestore.rules');
+const FIREBASE_JSON_PATH = path.join(ROOT, 'firebase.json');
+const FIREBASE_TS_PATH = path.join(ROOT, 'src/lib/firebase.ts');
+
+const SERVER_TIME = Symbol('request.time');
+
+interface AuthToken {
+  uid: string;
+  email: string;
+  email_verified: boolean;
+}
+
+type DocRecord = Record<string, unknown>;
+
+interface SimDb {
+  users: Map<string, DocRecord>;
+  devices: Map<string, DocRecord>; // key: `${uid}/${slotId}`
+  habits: Map<string, DocRecord>; // key: `${uid}/${habitId}`
+  notes: Map<string, DocRecord>; // key: `${uid}/${noteId}`
+  dailyMetrics: Map<string, DocRecord>; // key: `${uid}/${dateKey}`
+  adminReviewLogs: Map<string, DocRecord>;
+}
+
+function createEmptyDb(): SimDb {
+  return {
+    users: new Map(),
+    devices: new Map(),
+    habits: new Map(),
+    notes: new Map(),
+    dailyMetrics: new Map(),
+    adminReviewLogs: new Map(),
+  };
+}
+
+function isValidId(id: string): boolean {
+  return id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(id);
+}
+
+function isDateKey(val: unknown): val is string {
+  return typeof val === 'string' && val.length === 10 && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(val);
+}
+
+function isAdmin(auth: AuthToken | null): boolean {
+  return Boolean(
+    auth &&
+      auth.email_verified === true &&
+      typeof auth.email === 'string' &&
+      auth.email.toLowerCase() === 'afnanva59@gmail.com'
+  );
+}
+
+function isVerifiedOwner(auth: AuthToken | null, userId: string): boolean {
+  return Boolean(auth && auth.uid === userId && auth.email_verified === true);
+}
+
+function hasActiveLicense(db: SimDb, userId: string): boolean {
+  const userData = db.users.get(userId);
+  if (!userData) return false;
+  return (
+    userData.accountStatus === 'approved' &&
+    userData.licenseStatus === 'active' &&
+    userData.licenseType === 'lifetime'
+  );
+}
+
+function hasAllKeys(obj: DocRecord, keys: string[]): boolean {
+  return keys.every((k) => k in obj);
+}
+
+function hasOnlyKeys(obj: DocRecord, keys: string[]): boolean {
+  return Object.keys(obj).every((k) => keys.includes(k));
+}
+
+function affectedKeysOnly(existing: DocRecord, incoming: DocRecord, allowed: string[]): boolean {
+  const keys = new Set([...Object.keys(existing), ...Object.keys(incoming)]);
+  for (const k of keys) {
+    if (existing[k] !== incoming[k] && !allowed.includes(k)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidPreferences(prefs: unknown): boolean {
+  if (!prefs || typeof prefs !== 'object') return false;
+  const p = prefs as DocRecord;
+  return (
+    hasAllKeys(p, ['theme', 'locale', 'weekStartsOn']) &&
+    hasOnlyKeys(p, ['theme', 'locale', 'weekStartsOn', 'colorTheme']) &&
+    (p.theme === 'light' || p.theme === 'dark') &&
+    (p.locale === 'ar' || p.locale === 'en') &&
+    typeof p.weekStartsOn === 'number' &&
+    Number.isInteger(p.weekStartsOn) &&
+    p.weekStartsOn >= 0 &&
+    p.weekStartsOn <= 6
+  );
+}
+
+function isValidUserProfile(data: DocRecord, userId: string): boolean {
+  return (
+    hasAllKeys(data, [
+      'uid',
+      'displayName',
+      'email',
+      'photoURL',
+      'preferences',
+      'accountStatus',
+      'licenseType',
+      'licenseStatus',
+      'maxDevices',
+      'reviewedBy',
+      'reviewNote',
+      'createdAt',
+      'updatedAt',
+    ]) &&
+    hasOnlyKeys(data, [
+      'uid',
+      'displayName',
+      'email',
+      'photoURL',
+      'preferences',
+      'accountStatus',
+      'licenseType',
+      'licenseStatus',
+      'maxDevices',
+      'reviewedAt',
+      'reviewedBy',
+      'reviewNote',
+      'createdAt',
+      'updatedAt',
+    ]) &&
+    data.uid === userId &&
+    typeof data.displayName === 'string' &&
+    data.displayName.length <= 80 &&
+    typeof data.email === 'string' &&
+    data.email.length <= 254 &&
+    typeof data.photoURL === 'string' &&
+    data.photoURL.length <= 1000 &&
+    isValidPreferences(data.preferences) &&
+    ['pending', 'approved', 'rejected', 'suspended'].includes(String(data.accountStatus)) &&
+    ['none', 'lifetime'].includes(String(data.licenseType)) &&
+    ['inactive', 'active', 'revoked'].includes(String(data.licenseStatus)) &&
+    data.maxDevices === 2 &&
+    (!('reviewedAt' in data) || data.reviewedAt === null || data.reviewedAt === SERVER_TIME || typeof data.reviewedAt === 'number') &&
+    typeof data.reviewedBy === 'string' &&
+    data.reviewedBy.length <= 254 &&
+    typeof data.reviewNote === 'string' &&
+    data.reviewNote.length <= 400 &&
+    Boolean(data.createdAt) &&
+    Boolean(data.updatedAt)
+  );
+}
+
+function isValidDeviceSlot(data: DocRecord, userId: string, slotId: string): boolean {
+  return (
+    hasAllKeys(data, ['userId', 'slotId', 'deviceId', 'label', 'userAgentShort', 'createdAt', 'lastSeenAt']) &&
+    hasOnlyKeys(data, ['userId', 'slotId', 'deviceId', 'label', 'userAgentShort', 'createdAt', 'lastSeenAt']) &&
+    data.userId === userId &&
+    (slotId === 'slot_1' || slotId === 'slot_2') &&
+    data.slotId === slotId &&
+    typeof data.deviceId === 'string' &&
+    data.deviceId.length >= 8 &&
+    data.deviceId.length <= 128 &&
+    /^[a-zA-Z0-9_\-]+$/.test(data.deviceId) &&
+    typeof data.label === 'string' &&
+    data.label.length >= 1 &&
+    data.label.length <= 80 &&
+    typeof data.userAgentShort === 'string' &&
+    data.userAgentShort.length <= 160 &&
+    Boolean(data.createdAt) &&
+    Boolean(data.lastSeenAt)
+  );
+}
+
+// Mirrors firestore.rules rule-by-rule evaluation
+function evalUserCreate(auth: AuthToken | null, userId: string, incoming: DocRecord): boolean {
+  return (
+    isValidId(userId) &&
+    isVerifiedOwner(auth, userId) &&
+    isValidUserProfile(incoming, userId) &&
+    incoming.uid === auth!.uid &&
+    incoming.accountStatus === 'pending' &&
+    incoming.licenseType === 'none' &&
+    incoming.licenseStatus === 'inactive' &&
+    incoming.maxDevices === 2 &&
+    (!('reviewedAt' in incoming) || incoming.reviewedAt === null) &&
+    incoming.reviewedBy === '' &&
+    incoming.reviewNote === '' &&
+    incoming.createdAt === SERVER_TIME &&
+    incoming.updatedAt === SERVER_TIME
+  );
+}
+
+function evalUserUpdate(
+  db: SimDb,
+  auth: AuthToken | null,
+  userId: string,
+  patch: DocRecord
+): boolean {
+  const existing = db.users.get(userId);
+  if (!existing) return false;
+  const incoming: DocRecord = { ...existing, ...patch };
+  if (
+    !isValidId(userId) ||
+    !isValidUserProfile(incoming, userId) ||
+    ('uid' in existing && typeof existing.uid === 'string' && existing.uid === userId && incoming.uid !== existing.uid) ||
+    ('createdAt' in existing && existing.createdAt && incoming.createdAt !== existing.createdAt) ||
+    incoming.updatedAt !== SERVER_TIME
+  ) {
+    return false;
+  }
+
+  const legacyPreservedOk =
+    (!('displayName' in existing) || typeof existing.displayName !== 'string' || incoming.displayName === existing.displayName) &&
+    (!('email' in existing) || typeof existing.email !== 'string' || incoming.email === existing.email) &&
+    (!('photoURL' in existing) || typeof existing.photoURL !== 'string' || incoming.photoURL === existing.photoURL) &&
+    (!('preferences' in existing) ||
+      (isValidPreferences(existing.preferences) &&
+        JSON.stringify(incoming.preferences) === JSON.stringify(existing.preferences)) ||
+      (!isValidPreferences(existing.preferences) && isValidPreferences(incoming.preferences)));
+
+  const tier1And2Keys = [
+    'uid',
+    'displayName',
+    'email',
+    'photoURL',
+    'preferences',
+    'createdAt',
+    'accountStatus',
+    'licenseType',
+    'licenseStatus',
+    'maxDevices',
+    'reviewedAt',
+    'reviewedBy',
+    'reviewNote',
+    'updatedAt',
+  ];
+
+  // Tier 1: Admin
+  const tier1 =
+    isAdmin(auth) &&
+    (!('reviewedAt' in incoming) || incoming.reviewedAt === null || incoming.reviewedAt === SERVER_TIME) &&
+    (incoming.reviewedBy === '' ||
+      String(incoming.reviewedBy).toLowerCase() === auth!.email.toLowerCase()) &&
+    legacyPreservedOk &&
+    affectedKeysOnly(existing, incoming, tier1And2Keys);
+
+  // Tier 2: One-time legacy backfill
+  const tier2 =
+    isVerifiedOwner(auth, userId) &&
+    !('accountStatus' in existing) &&
+    incoming.accountStatus === 'pending' &&
+    incoming.licenseType === 'none' &&
+    incoming.licenseStatus === 'inactive' &&
+    incoming.maxDevices === 2 &&
+    (!('reviewedAt' in incoming) || incoming.reviewedAt === null) &&
+    incoming.reviewedBy === '' &&
+    incoming.reviewNote === '' &&
+    legacyPreservedOk &&
+    affectedKeysOnly(existing, incoming, tier1And2Keys);
+
+  // Tier 3: Licensed owner preferences / profile only
+  const tier3 =
+    isVerifiedOwner(auth, userId) &&
+    'accountStatus' in existing &&
+    existing.accountStatus === 'approved' &&
+    existing.licenseStatus === 'active' &&
+    existing.licenseType === 'lifetime' &&
+    incoming.accountStatus === existing.accountStatus &&
+    incoming.licenseType === existing.licenseType &&
+    incoming.licenseStatus === existing.licenseStatus &&
+    incoming.maxDevices === existing.maxDevices &&
+    incoming.reviewedBy === existing.reviewedBy &&
+    incoming.reviewNote === existing.reviewNote &&
+    ((!('reviewedAt' in existing) && (!('reviewedAt' in incoming) || incoming.reviewedAt === null)) ||
+      ('reviewedAt' in existing && 'reviewedAt' in incoming && incoming.reviewedAt === existing.reviewedAt)) &&
+    (affectedKeysOnly(existing, incoming, ['displayName', 'photoURL', 'email', 'updatedAt']) ||
+      affectedKeysOnly(existing, incoming, ['preferences', 'updatedAt']) ||
+      affectedKeysOnly(existing, incoming, ['displayName', 'preferences', 'updatedAt']));
+
+  return tier1 || tier2 || tier3;
+}
+
+function evalUserDelete(db: SimDb, auth: AuthToken | null, userId: string): boolean {
+  return isValidId(userId) && isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId);
+}
+
+function evalUsersList(auth: AuthToken | null): boolean {
+  return isAdmin(auth);
+}
+
+function evalHabitReadOrWrite(db: SimDb, auth: AuthToken | null, userId: string, habitId: string): boolean {
+  return isValidId(userId) && isValidId(habitId) && isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId);
+}
+
+function evalNoteReadOrWrite(db: SimDb, auth: AuthToken | null, userId: string, noteId: string): boolean {
+  return isValidId(userId) && isValidId(noteId) && isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId);
+}
+
+function evalDailyMetricRead(db: SimDb, auth: AuthToken | null, userId: string, dateKey: string): boolean {
+  return isValidId(userId) && isDateKey(dateKey) && isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId);
+}
+
+function evalDeviceCreate(db: SimDb, auth: AuthToken | null, userId: string, slotId: string, incoming: DocRecord): boolean {
+  return (
+    isValidId(userId) &&
+    isValidId(slotId) &&
+    isVerifiedOwner(auth, userId) &&
+    hasActiveLicense(db, userId) &&
+    isValidDeviceSlot(incoming, userId, slotId) &&
+    incoming.userId === auth!.uid &&
+    incoming.createdAt === SERVER_TIME &&
+    incoming.lastSeenAt === SERVER_TIME
+  );
+}
+
+function evalDeviceUpdate(db: SimDb, auth: AuthToken | null, userId: string, slotId: string, patch: DocRecord): boolean {
+  const existing = db.devices.get(`${userId}/${slotId}`);
+  if (!existing) return false;
+  const incoming = { ...existing, ...patch };
+  return (
+    isValidId(userId) &&
+    isValidId(slotId) &&
+    isVerifiedOwner(auth, userId) &&
+    hasActiveLicense(db, userId) &&
+    isValidDeviceSlot(incoming, userId, slotId) &&
+    incoming.userId === existing.userId &&
+    incoming.slotId === existing.slotId &&
+    incoming.deviceId === existing.deviceId &&
+    incoming.createdAt === existing.createdAt &&
+    incoming.lastSeenAt === SERVER_TIME &&
+    affectedKeysOnly(existing, incoming, ['label', 'userAgentShort', 'lastSeenAt'])
+  );
+}
+
+function evalDeviceDelete(
+  db: SimDb,
+  auth: AuthToken | null,
+  userId: string,
+  slotId: string,
+  atomicUserDeleted = false
+): boolean {
+  return (
+    isValidId(userId) &&
+    isValidId(slotId) &&
+    (isAdmin(auth) || (isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId) && atomicUserDeleted))
+  );
+}
+
+function evalAdminLogReadOrList(auth: AuthToken | null): boolean {
+  return isAdmin(auth);
+}
+
+function evalAdminLogCreate(auth: AuthToken | null, logId: string, incoming: DocRecord): boolean {
+  return (
+    isValidId(logId) &&
+    isAdmin(auth) &&
+    hasAllKeys(incoming, [
+      'targetUid',
+      'targetEmail',
+      'targetDisplayName',
+      'action',
+      'previousAccountStatus',
+      'nextAccountStatus',
+      'previousLicenseStatus',
+      'nextLicenseStatus',
+      'note',
+      'actorUid',
+      'actorEmail',
+      'createdAt',
+    ]) &&
+    incoming.actorUid === auth!.uid &&
+    String(incoming.actorEmail).toLowerCase() === auth!.email.toLowerCase() &&
+    incoming.createdAt === SERVER_TIME
+  );
+}
+
+describe('Firestore config & rules static contract', () => {
+  it('targets named database ai-studio-e4d41b65-50be-4a43-bb17-5d3c4f4bae01 in firebase.json and client SDK', () => {
+    const firebaseJson = JSON.parse(fs.readFileSync(FIREBASE_JSON_PATH, 'utf8'));
+    expect(firebaseJson.firestore?.rules).toBe('firestore.rules');
+    expect(firebaseJson.firestore?.database).toBe('ai-studio-e4d41b65-50be-4a43-bb17-5d3c4f4bae01');
+
+    const firebaseTs = fs.readFileSync(FIREBASE_TS_PATH, 'utf8');
+    expect(firebaseTs).toContain('ai-studio-e4d41b65-50be-4a43-bb17-5d3c4f4bae01');
+  });
+
+  it('keeps firestore.rules hardened for admin email, pending default, 2-device cap, and immutable audit logs', () => {
+    const rules = fs.readFileSync(RULES_PATH, 'utf8');
+    expect(rules).toContain("request.auth.token.email.lower() == 'afnanva59@gmail.com'");
+    expect(rules).toContain("slotId in ['slot_1', 'slot_2']");
+    expect(rules).toContain('allow update, delete: if false;');
+    expect(rules).toContain('allow list: if isAdmin();');
+    expect(rules).toContain("incoming().accountStatus == 'pending'");
+    expect(rules).toContain('hasActiveLicense(userId)');
+  });
+});
+
+describe('Firestore Security Rules Simulation (7 required scenarios)', () => {
+  const defaultPrefs = { theme: 'light', locale: 'ar', weekStartsOn: 6, colorTheme: 'sky_mist' };
+
+  it('1. New user: defaults strictly to pending/inactive, cannot self-approve, cannot access app data', () => {
+    const db = createEmptyDb();
+    const newUser: AuthToken = { uid: 'u_new', email: 'new@example.com', email_verified: true };
+
+    // Valid signup create
+    const validCreate: DocRecord = {
+      uid: 'u_new',
+      displayName: 'مستخدم جديد',
+      email: 'new@example.com',
+      photoURL: '',
+      preferences: defaultPrefs,
+      accountStatus: 'pending',
+      licenseType: 'none',
+      licenseStatus: 'inactive',
+      maxDevices: 2,
+      reviewedAt: null,
+      reviewedBy: '',
+      reviewNote: '',
+      createdAt: SERVER_TIME,
+      updatedAt: SERVER_TIME,
+    };
+    expect(evalUserCreate(newUser, 'u_new', validCreate)).toBe(true);
+    db.users.set('u_new', validCreate);
+
+    // Self-approve on create blocked
+    expect(
+      evalUserCreate(newUser, 'u_new', {
+        ...validCreate,
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+      })
+    ).toBe(false);
+
+    // Self-upgrade via update blocked
+    expect(
+      evalUserUpdate(db, newUser, 'u_new', {
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(false);
+
+    // Subcollections & admin logs blocked
+    expect(evalHabitReadOrWrite(db, newUser, 'u_new', 'h1')).toBe(false);
+    expect(evalNoteReadOrWrite(db, newUser, 'u_new', 'n1')).toBe(false);
+    expect(evalDailyMetricRead(db, newUser, 'u_new', '2026-12-09')).toBe(false);
+    expect(evalAdminLogReadOrList(newUser)).toBe(false);
+  });
+
+  it('2. Legacy user: blocked before approval without losing old data, regains full access after Admin approval', () => {
+    const db = createEmptyDb();
+    const legacyAuth: AuthToken = { uid: 'u_legacy', email: 'old@example.com', email_verified: true };
+    const adminAuth: AuthToken = { uid: 'u_admin', email: 'afnanva59@gmail.com', email_verified: true };
+
+    // Old /users doc missing accountStatus/licenseType/licenseStatus
+    db.users.set('u_legacy', {
+      uid: 'u_legacy',
+      displayName: 'حساب قديم',
+      email: 'old@example.com',
+      photoURL: '',
+      preferences: defaultPrefs,
+      createdAt: 1700000000,
+      updatedAt: 1700000000,
+    });
+    // Pre-existing legacy habit & note
+    db.habits.set('u_legacy/h_old', { userId: 'u_legacy', title: 'قراءة قديمة' });
+    db.notes.set('u_legacy/n_old', { userId: 'u_legacy', title: 'يومية قديمة' });
+
+    // Before approval: blocked from accessing subcollections & blocked from self-approving backfill
+    expect(evalHabitReadOrWrite(db, legacyAuth, 'u_legacy', 'h_old')).toBe(false);
+    expect(
+      evalUserUpdate(db, legacyAuth, 'u_legacy', {
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: null,
+        reviewedBy: '',
+        reviewNote: '',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(false);
+
+    // Allowed safe backfill strictly to pending/inactive
+    expect(
+      evalUserUpdate(db, legacyAuth, 'u_legacy', {
+        accountStatus: 'pending',
+        licenseType: 'none',
+        licenseStatus: 'inactive',
+        maxDevices: 2,
+        reviewedAt: null,
+        reviewedBy: '',
+        reviewNote: '',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(true);
+
+    // Admin approves legacy user directly (even before user backfilled!)
+    const adminApprovePatch: DocRecord = {
+      accountStatus: 'approved',
+      licenseType: 'lifetime',
+      licenseStatus: 'active',
+      maxDevices: 2,
+      reviewedAt: SERVER_TIME,
+      reviewedBy: 'afnanva59@gmail.com',
+      reviewNote: 'تفعيل حساب قديم',
+      updatedAt: SERVER_TIME,
+    };
+    expect(evalUserUpdate(db, adminAuth, 'u_legacy', adminApprovePatch)).toBe(true);
+    db.users.set('u_legacy', { ...db.users.get('u_legacy')!, ...adminApprovePatch });
+
+    // After approval: legacy user accesses ALL old habits, notes, metrics seamlessly
+    expect(evalHabitReadOrWrite(db, legacyAuth, 'u_legacy', 'h_old')).toBe(true);
+    expect(evalNoteReadOrWrite(db, legacyAuth, 'u_legacy', 'n_old')).toBe(true);
+    expect(evalDailyMetricRead(db, legacyAuth, 'u_legacy', '2026-12-09')).toBe(true);
+
+    // Incomplete legacy shape (missing uid, photoURL, createdAt, weekStartsOn): repaired in place without losing displayName/theme
+    db.users.set('u_legacy_sparse', {
+      displayName: 'اسم قديم أصلي',
+      email: 'sparse@example.com',
+      preferences: { theme: 'dark', locale: 'ar' },
+      updatedAt: 1700000000,
+    });
+    // Admin CANNOT overwrite existing original displayName!
+    expect(
+      evalUserUpdate(db, adminAuth, 'u_legacy_sparse', {
+        uid: 'u_legacy_sparse',
+        displayName: 'اسم مغير',
+        photoURL: '',
+        preferences: { theme: 'dark', locale: 'ar', weekStartsOn: 6, colorTheme: 'sky_mist' },
+        createdAt: 1700000000,
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: SERVER_TIME,
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: '',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(false);
+    // Admin CAN fill only missing structural fields while preserving original displayName/theme!
+    expect(
+      evalUserUpdate(db, adminAuth, 'u_legacy_sparse', {
+        uid: 'u_legacy_sparse',
+        photoURL: '',
+        preferences: { theme: 'dark', locale: 'ar', weekStartsOn: 6, colorTheme: 'sky_mist' },
+        createdAt: 1700000000,
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: SERVER_TIME,
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: '',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(true);
+
+    // Legacy doc with explicit null values (photoURL: null, createdAt: null) is also repairable in place
+    db.users.set('u_legacy_nulls', {
+      uid: 'u_legacy_nulls',
+      displayName: 'اسم أصلي محفوظ',
+      email: 'nulls@example.com',
+      photoURL: null,
+      createdAt: null,
+      preferences: { theme: 'light', locale: 'ar', weekStartsOn: 6, colorTheme: 'sky_mist' },
+      updatedAt: 1700000000,
+    });
+    expect(
+      evalUserUpdate(db, adminAuth, 'u_legacy_nulls', {
+        photoURL: '',
+        createdAt: 1700000000,
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: SERVER_TIME,
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: '',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(true);
+  });
+
+  it('3. Approved user: accesses own subcollections & preferences, blocked from license escalation or cross-user access', () => {
+    const db = createEmptyDb();
+    const approvedAuth: AuthToken = { uid: 'u_ok', email: 'ok@example.com', email_verified: true };
+    db.users.set('u_ok', {
+      uid: 'u_ok',
+      displayName: 'مستخدم مفعّل',
+      email: 'ok@example.com',
+      photoURL: '',
+      preferences: defaultPrefs,
+      accountStatus: 'approved',
+      licenseType: 'lifetime',
+      licenseStatus: 'active',
+      maxDevices: 2,
+      reviewedAt: SERVER_TIME,
+      reviewedBy: 'afnanva59@gmail.com',
+      reviewNote: '',
+      createdAt: 1700000000,
+      updatedAt: 1700000000,
+    });
+
+    expect(evalHabitReadOrWrite(db, approvedAuth, 'u_ok', 'h1')).toBe(true);
+    expect(
+      evalUserUpdate(db, approvedAuth, 'u_ok', {
+        preferences: { ...defaultPrefs, theme: 'dark' },
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(true);
+
+    // Cannot tamper with reviewNote or maxDevices
+    expect(
+      evalUserUpdate(db, approvedAuth, 'u_ok', {
+        reviewNote: 'hacked',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(false);
+
+    // Cross-user access & user listing blocked
+    expect(evalHabitReadOrWrite(db, approvedAuth, 'u_other', 'h1')).toBe(false);
+    expect(evalUsersList(approvedAuth)).toBe(false);
+  });
+
+  it('4. Rejected user: cannot read, write, bypass via direct Firebase calls, or self-reactivate', () => {
+    const db = createEmptyDb();
+    const rejectedAuth: AuthToken = { uid: 'u_rej', email: 'rej@example.com', email_verified: true };
+    db.users.set('u_rej', {
+      uid: 'u_rej',
+      displayName: 'مرفوض',
+      email: 'rej@example.com',
+      photoURL: '',
+      preferences: defaultPrefs,
+      accountStatus: 'rejected',
+      licenseType: 'none',
+      licenseStatus: 'inactive',
+      maxDevices: 2,
+      reviewedAt: SERVER_TIME,
+      reviewedBy: 'afnanva59@gmail.com',
+      reviewNote: 'غير مكتمل',
+      createdAt: 1700000000,
+      updatedAt: 1700000000,
+    });
+
+    expect(evalHabitReadOrWrite(db, rejectedAuth, 'u_rej', 'h1')).toBe(false);
+    expect(evalNoteReadOrWrite(db, rejectedAuth, 'u_rej', 'n1')).toBe(false);
+    expect(evalUserDelete(db, rejectedAuth, 'u_rej')).toBe(false);
+    expect(
+      evalUserUpdate(db, rejectedAuth, 'u_rej', {
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(false);
+    expect(
+      evalUserUpdate(db, rejectedAuth, 'u_rej', {
+        preferences: { ...defaultPrefs, theme: 'dark' },
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(false);
+  });
+
+  it('5. Suspended / Revoked user: instant block across all collections and direct Firebase writes', () => {
+    const db = createEmptyDb();
+    const susAuth: AuthToken = { uid: 'u_sus', email: 'sus@example.com', email_verified: true };
+    db.users.set('u_sus', {
+      uid: 'u_sus',
+      displayName: 'موقوف',
+      email: 'sus@example.com',
+      photoURL: '',
+      preferences: defaultPrefs,
+      accountStatus: 'suspended',
+      licenseType: 'lifetime',
+      licenseStatus: 'active',
+      maxDevices: 2,
+      reviewedAt: SERVER_TIME,
+      reviewedBy: 'afnanva59@gmail.com',
+      reviewNote: 'إيقاف مؤقت',
+      createdAt: 1700000000,
+      updatedAt: 1700000000,
+    });
+
+    expect(evalHabitReadOrWrite(db, susAuth, 'u_sus', 'h1')).toBe(false);
+    expect(evalDailyMetricRead(db, susAuth, 'u_sus', '2026-12-09')).toBe(false);
+    expect(
+      evalUserUpdate(db, susAuth, 'u_sus', {
+        accountStatus: 'approved',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(false);
+
+    // Revoked license even if accountStatus was 'approved'
+    db.users.set('u_sus', {
+      ...db.users.get('u_sus')!,
+      accountStatus: 'approved',
+      licenseStatus: 'revoked',
+    });
+    expect(evalHabitReadOrWrite(db, susAuth, 'u_sus', 'h1')).toBe(false);
+    expect(evalNoteReadOrWrite(db, susAuth, 'u_sus', 'n1')).toBe(false);
+  });
+
+  it('6. Admin (afnanva59@gmail.com): operates Admin Dashboard without regular license; audit logs immutable', () => {
+    const db = createEmptyDb();
+    const unverifiedAdmin: AuthToken = {
+      uid: 'u_admin',
+      email: 'afnanva59@gmail.com',
+      email_verified: false,
+    };
+    const verifiedAdmin: AuthToken = {
+      uid: 'u_admin',
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    };
+    const regularUser: AuthToken = {
+      uid: 'u_regular',
+      email: 'regular@example.com',
+      email_verified: true,
+    };
+
+    // Admin has ONLY a pending personal profile (no regular active license)
+    db.users.set('u_admin', {
+      uid: 'u_admin',
+      displayName: 'أفنان',
+      email: 'afnanva59@gmail.com',
+      photoURL: '',
+      preferences: defaultPrefs,
+      accountStatus: 'pending',
+      licenseType: 'none',
+      licenseStatus: 'inactive',
+      maxDevices: 2,
+      reviewedAt: null,
+      reviewedBy: '',
+      reviewNote: '',
+      createdAt: 1700000000,
+      updatedAt: 1700000000,
+    });
+    db.users.set('u_regular', {
+      uid: 'u_regular',
+      displayName: 'مستخدم',
+      email: 'regular@example.com',
+      photoURL: '',
+      preferences: defaultPrefs,
+      accountStatus: 'pending',
+      licenseType: 'none',
+      licenseStatus: 'inactive',
+      maxDevices: 2,
+      reviewedAt: null,
+      reviewedBy: '',
+      reviewNote: '',
+      createdAt: 1700000000,
+      updatedAt: 1700000000,
+    });
+
+    // Unverified email cannot act as Admin
+    expect(evalUsersList(unverifiedAdmin)).toBe(false);
+    expect(evalAdminLogReadOrList(unverifiedAdmin)).toBe(false);
+
+    // Verified Admin CAN enter Admin Dashboard & approve without active user license
+    expect(evalUsersList(verifiedAdmin)).toBe(true);
+    expect(evalAdminLogReadOrList(verifiedAdmin)).toBe(true);
+    expect(
+      evalUserUpdate(db, verifiedAdmin, 'u_regular', {
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: SERVER_TIME,
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: '',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(true);
+
+    // Audit log create allowed ONLY for Admin; update/delete NEVER allowed (false for everyone)
+    const logPayload: DocRecord = {
+      targetUid: 'u_regular',
+      targetEmail: 'regular@example.com',
+      targetDisplayName: 'مستخدم',
+      action: 'approve',
+      previousAccountStatus: 'pending',
+      nextAccountStatus: 'approved',
+      previousLicenseStatus: 'inactive',
+      nextLicenseStatus: 'active',
+      note: '',
+      actorUid: 'u_admin',
+      actorEmail: 'afnanva59@gmail.com',
+      createdAt: SERVER_TIME,
+    };
+    expect(evalAdminLogCreate(regularUser, 'log_1', logPayload)).toBe(false);
+    expect(evalAdminLogCreate(verifiedAdmin, 'log_1', logPayload)).toBe(true);
+
+    // Admin CANNOT use personal tracker until activating own tracker account!
+    expect(evalHabitReadOrWrite(db, verifiedAdmin, 'u_admin', 'h1')).toBe(false);
+  });
+
+  it('7. Third device & slot protection: max 2 devices, cannot create slot_3, swap deviceId, or self-delete slots', () => {
+    const db = createEmptyDb();
+    const owner: AuthToken = { uid: 'u_dev', email: 'dev@example.com', email_verified: true };
+    const admin: AuthToken = { uid: 'u_admin', email: 'afnanva59@gmail.com', email_verified: true };
+
+    db.users.set('u_dev', {
+      uid: 'u_dev',
+      displayName: 'جهازين',
+      email: 'dev@example.com',
+      photoURL: '',
+      preferences: defaultPrefs,
+      accountStatus: 'approved',
+      licenseType: 'lifetime',
+      licenseStatus: 'active',
+      maxDevices: 2,
+      reviewedAt: SERVER_TIME,
+      reviewedBy: 'afnanva59@gmail.com',
+      reviewNote: '',
+      createdAt: 1700000000,
+      updatedAt: 1700000000,
+    });
+
+    const slot1: DocRecord = {
+      userId: 'u_dev',
+      slotId: 'slot_1',
+      deviceId: 'dev_first_123456',
+      label: 'Mac • Chrome',
+      userAgentShort: 'Mac',
+      createdAt: SERVER_TIME,
+      lastSeenAt: SERVER_TIME,
+    };
+    const slot2: DocRecord = {
+      userId: 'u_dev',
+      slotId: 'slot_2',
+      deviceId: 'dev_second_12345',
+      label: 'iPhone • Safari',
+      userAgentShort: 'iPhone',
+      createdAt: SERVER_TIME,
+      lastSeenAt: SERVER_TIME,
+    };
+
+    expect(evalDeviceCreate(db, owner, 'u_dev', 'slot_1', slot1)).toBe(true);
+    db.devices.set('u_dev/slot_1', slot1);
+    expect(evalDeviceCreate(db, owner, 'u_dev', 'slot_2', slot2)).toBe(true);
+    db.devices.set('u_dev/slot_2', slot2);
+
+    // 3rd device slot (slot_3) strictly denied!
+    expect(
+      evalDeviceCreate(db, owner, 'u_dev', 'slot_3', {
+        ...slot1,
+        slotId: 'slot_3',
+        deviceId: 'dev_third_999999',
+      })
+    ).toBe(false);
+
+    // Heartbeat update allowed without changing deviceId
+    expect(
+      evalDeviceUpdate(db, owner, 'u_dev', 'slot_1', {
+        label: 'Mac • Chrome',
+        lastSeenAt: SERVER_TIME,
+      })
+    ).toBe(true);
+
+    // Hijacking slot_1 with a 3rd deviceId strictly denied!
+    expect(
+      evalDeviceUpdate(db, owner, 'u_dev', 'slot_1', {
+        deviceId: 'dev_third_999999',
+        lastSeenAt: SERVER_TIME,
+      })
+    ).toBe(false);
+
+    // Owner cannot delete slot_1 independently while keeping account!
+    expect(evalDeviceDelete(db, owner, 'u_dev', 'slot_1', false)).toBe(false);
+    // Owner can delete slot_1 ONLY atomically with user deletion
+    expect(evalDeviceDelete(db, owner, 'u_dev', 'slot_1', true)).toBe(true);
+    // Admin can delete/reset any device slot
+    expect(evalDeviceDelete(db, admin, 'u_dev', 'slot_1', false)).toBe(true);
+  });
+});

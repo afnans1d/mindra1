@@ -34,8 +34,13 @@ import {
   setActiveStorageUid,
   writeUserStore,
 } from '../sync/offlineStore';
+import type { User } from 'firebase/auth';
+import { isAdminIdentity, PRIMARY_ADMIN_EMAIL } from '../adminConfig';
+import { mapDocToUserProfile } from '../../services/authService';
+import { buildMissingLegacyUserFieldsPatch } from '../../services/legacyProfileHelper';
 import type { MonthlyGoal } from '../../types/goals';
 import type { Habit, HabitEntry } from '../../types/habit';
+import { isProfileApprovedAndLicensed } from '../../types/user';
 
 function makeHabit(overrides: Partial<Habit> = {}): Habit {
   return {
@@ -500,5 +505,236 @@ describe('themePalettes & single monochrome black and white theme', () => {
     ]);
   });
 });
+
+describe('licensing, admin RBAC, legacy migration, and freeze preservation', () => {
+  it('allows app access only when accountStatus is approved, licenseStatus is active, and licenseType is lifetime', () => {
+    expect(isProfileApprovedAndLicensed(null)).toBe(false);
+    expect(
+      isProfileApprovedAndLicensed({
+        accountStatus: 'pending',
+        licenseStatus: 'inactive',
+        licenseType: 'none',
+      })
+    ).toBe(false);
+    expect(
+      isProfileApprovedAndLicensed({
+        accountStatus: 'rejected',
+        licenseStatus: 'inactive',
+        licenseType: 'none',
+      })
+    ).toBe(false);
+    expect(
+      isProfileApprovedAndLicensed({
+        accountStatus: 'suspended',
+        licenseStatus: 'active',
+        licenseType: 'lifetime',
+      })
+    ).toBe(false);
+    expect(
+      isProfileApprovedAndLicensed({
+        accountStatus: 'approved',
+        licenseStatus: 'revoked',
+        licenseType: 'lifetime',
+      })
+    ).toBe(false);
+    expect(
+      isProfileApprovedAndLicensed({
+        accountStatus: 'approved',
+        licenseStatus: 'active',
+        licenseType: 'lifetime',
+      })
+    ).toBe(true);
+  });
+
+  it('strictly verifies primary admin identity only when email matches and is verified', () => {
+    expect(isAdminIdentity(null)).toBe(false);
+    expect(isAdminIdentity({ email: PRIMARY_ADMIN_EMAIL, emailVerified: false })).toBe(false);
+    expect(isAdminIdentity({ email: 'other@example.com', emailVerified: true })).toBe(false);
+    expect(isAdminIdentity({ email: 'AFNANVA59@GMAIL.COM ', emailVerified: true })).toBe(true);
+  });
+
+  it('maps legacy user docs missing accountStatus to pending/inactive without auto-licensing', () => {
+    const fakeUser = {
+      uid: 'legacy_uid_1',
+      displayName: 'Old User',
+      email: 'old@example.com',
+      photoURL: '',
+      emailVerified: true,
+    } as unknown as User;
+
+    const mapped = mapDocToUserProfile(fakeUser, {
+      uid: 'legacy_uid_1',
+      displayName: 'Old User',
+      email: 'old@example.com',
+      preferences: { theme: 'light', locale: 'ar', weekStartsOn: 6 },
+    });
+
+    expect(mapped.accountStatus).toBe('pending');
+    expect(mapped.licenseType).toBe('none');
+    expect(mapped.licenseStatus).toBe('inactive');
+    expect(mapped.maxDevices).toBe(2);
+    expect(mapped.isLegacyUnmigrated).toBe(true);
+    expect(isProfileApprovedAndLicensed(mapped)).toBe(false);
+  });
+
+  it('preserves local cache and pending_mutations when the same user is frozen (no accidental wipe)', () => {
+    const memoryStorage = new Map<string, string>();
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          get length() {
+            return memoryStorage.size;
+          },
+          key(i: number) {
+            return Array.from(memoryStorage.keys())[i] ?? null;
+          },
+          getItem(k: string) {
+            return memoryStorage.get(k) ?? null;
+          },
+          setItem(k: string, v: string) {
+            memoryStorage.set(k, v);
+          },
+          removeItem(k: string) {
+            memoryStorage.delete(k);
+          },
+        },
+      },
+      configurable: true,
+    });
+
+    setActiveStorageUid('uid_frozen');
+    writeUserStore('uid_frozen', 'cache_habits', [{ id: 'h1', title: 'قراءة' }]);
+    writeUserStore('uid_frozen', 'hero_banner_v1', { mode: 'custom', dataUrl: 'banner' });
+    saveCalendarPlannerStore('uid_frozen', {
+      mode: 'both',
+      days: { '2026-12-09': { text: 'مهمة محفوظة', stickers: [], strokes: [], updatedAt: 1 } },
+      months: {},
+    });
+    enqueueMutation('uid_frozen', {
+      id: 'entry:h1_2026-12-09',
+      kind: 'habit_entry_set',
+      payload: { status: 'done' },
+      clientUpdatedAt: 999,
+    });
+
+    // Re-setting same UID during session reload or freeze keeps all local user data intact
+    setActiveStorageUid('uid_frozen');
+
+    expect(readUserStore('uid_frozen', 'cache_habits', [])).toHaveLength(1);
+    expect(readUserStore<{ mode: string }>('uid_frozen', 'hero_banner_v1', { mode: '' }).mode).toBe(
+      'custom'
+    );
+    expect(getPendingMutations('uid_frozen')).toHaveLength(1);
+    expect(loadCalendarPlannerStore('uid_frozen').days['2026-12-09']?.text).toBe('مهمة محفوظة');
+  });
+
+  it('repairs only missing structural legacy user fields without overwriting original data', () => {
+    const fakeTs = { toDate: () => new Date(1700000000000) };
+    const patch = buildMissingLegacyUserFieldsPatch({
+      uid: 'u_legacy_partial',
+      rawData: {
+        displayName: 'اسمي القديم',
+        email: 'legacy@example.com',
+        preferences: { theme: 'dark', locale: 'en' }, // missing weekStartsOn
+        updatedAt: fakeTs, // missing createdAt, photoURL, uid
+      },
+      fallbackDisplayName: 'Fallback Should Not Apply',
+      fallbackEmail: 'fallback@example.com',
+      fallbackPhotoURL: '',
+    });
+
+    expect(patch.uid).toBe('u_legacy_partial');
+    expect(patch.photoURL).toBe('');
+    expect(patch.createdAt).toBe(fakeTs);
+    expect('displayName' in patch).toBe(false);
+    expect('email' in patch).toBe(false);
+    expect(patch.preferences).toMatchObject({
+      theme: 'dark',
+      locale: 'en',
+      weekStartsOn: 6,
+    });
+  });
+
+  it('completes full freeze -> reactivation cycle preserving cache_* & pending_mutations without duplicate flushes', async () => {
+    const memoryStorage = new Map<string, string>();
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          get length() {
+            return memoryStorage.size;
+          },
+          key(i: number) {
+            return Array.from(memoryStorage.keys())[i] ?? null;
+          },
+          getItem(k: string) {
+            return memoryStorage.get(k) ?? null;
+          },
+          setItem(k: string, v: string) {
+            memoryStorage.set(k, v);
+          },
+          removeItem(k: string) {
+            memoryStorage.delete(k);
+          },
+        },
+      },
+      configurable: true,
+    });
+
+    const uid = 'uid_cycle';
+    setActiveStorageUid(uid);
+    writeUserStore(uid, 'cache_habits', [{ id: 'h1', title: 'رياضة' }]);
+    writeUserStore(uid, 'cache_entries', [{ id: 'h1_2026-12-09', habitId: 'h1', dateKey: '2026-12-09', status: 'done' }]);
+    enqueueMutation(uid, {
+      id: 'entry:h1_2026-12-09',
+      kind: 'habit_entry_set',
+      payload: { habitId: 'h1', dateKey: '2026-12-09', status: 'done', alreadyExists: false },
+      clientUpdatedAt: 1000,
+    });
+    enqueueMutation(uid, {
+      id: 'metric:2026-12-09',
+      kind: 'daily_metric_upsert',
+      payload: { dateKey: '2026-12-09', mood: 'calm', gratitudeItems: [], moments: [], alreadyExists: false },
+      clientUpdatedAt: 1001,
+    });
+
+    // Step 1: Account suspended/rejected -> effectiveUid becomes null, UI clears memory only
+    let canAccess = isProfileApprovedAndLicensed({
+      accountStatus: 'suspended',
+      licenseStatus: 'active',
+      licenseType: 'lifetime',
+    });
+    let effectiveUid = canAccess ? uid : null;
+    let visibleHabits = effectiveUid ? readUserStore(effectiveUid, 'cache_habits', []) : [];
+    expect(canAccess).toBe(false);
+    expect(visibleHabits).toHaveLength(0);
+
+    // Verify local cache_* and pending_mutations remain untouched on disk while frozen
+    expect(readUserStore(uid, 'cache_habits', [])).toHaveLength(1);
+    expect(readUserStore(uid, 'cache_entries', [])).toHaveLength(1);
+    expect(getPendingMutations(uid)).toHaveLength(2);
+
+    // Step 2: Admin reactivates -> effectiveUid restores, cached data returns, flush executes each mutation ONCE
+    canAccess = isProfileApprovedAndLicensed({
+      accountStatus: 'approved',
+      licenseStatus: 'active',
+      licenseType: 'lifetime',
+    });
+    effectiveUid = canAccess ? uid : null;
+    visibleHabits = effectiveUid ? readUserStore(effectiveUid, 'cache_habits', []) : [];
+    expect(visibleHabits).toHaveLength(1);
+
+    const flushedIds: string[] = [];
+    for (const mut of getPendingMutations(uid)) {
+      flushedIds.push(mut.id);
+      removeMutation(uid, mut.id);
+    }
+
+    expect(flushedIds).toEqual(['entry:h1_2026-12-09', 'metric:2026-12-09']);
+    expect(getPendingMutations(uid)).toHaveLength(0);
+    expect(readUserStore(uid, 'cache_habits', [])).toHaveLength(1);
+  });
+});
+
+
 
 

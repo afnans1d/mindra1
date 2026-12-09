@@ -101,9 +101,18 @@ interface MindraDataContextValue {
 
 const MindraDataContext = createContext<MindraDataContextValue | null>(null);
 
+function isPermissionDeniedError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : '';
+  return code.includes('permission-denied') || msg.includes('missing or insufficient permissions');
+}
+
 export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, needsEmailVerification } = useAuthContext();
-  const uid = user && !needsEmailVerification ? user.uid : null;
+  const { user, needsEmailVerification, canAccessAppData, refreshSession } = useAuthContext();
+  const uid = user && !needsEmailVerification && canAccessAppData ? user.uid : null;
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +125,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const activeUidRef = useRef<string | null>(null);
   activeUidRef.current = uid;
+  const inFlightFlushRef = useRef<Promise<void> | null>(null);
 
   // Persist UID-scoped snapshots for instant non-empty reload while Firestore refreshes
   const persistSnapshot = useCallback(
@@ -141,82 +151,107 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const flushPendingQueue = useCallback(async () => {
     if (!uid) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setSyncStatus((prev) => ({
-        ...prev,
-        status: 'offline',
-        pendingCount: getPendingMutations(uid).length,
-      }));
-      return;
+    if (inFlightFlushRef.current) {
+      return inFlightFlushRef.current;
     }
 
-    const queue = getPendingMutations(uid);
-    if (queue.length === 0) {
-      setSyncStatus((prev) => ({
-        ...prev,
-        status: 'synced',
-        pendingCount: 0,
-        errorMessage: null,
-      }));
-      return;
-    }
-
-    setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
-
-    for (const item of queue) {
-      if (activeUidRef.current !== uid) return;
-      try {
-        if (item.kind === 'habit_entry_set') {
-          const { habitId, dateKey, status, alreadyExists } = item.payload as {
-            habitId: string;
-            dateKey: string;
-            status: HabitEntryStatus;
-            alreadyExists: boolean;
-          };
-          await upsertHabitEntry(uid, habitId, dateKey, status, alreadyExists);
-        } else if (item.kind === 'habit_entry_delete') {
-          const { habitId, dateKey } = item.payload as { habitId: string; dateKey: string };
-          await removeHabitEntry(uid, habitId, dateKey);
-        } else if (item.kind === 'daily_metric_upsert') {
-          const { dateKey, mood, energyLevel, stressLevel, gratitudeItems, moments, alreadyExists } =
-            item.payload as {
-              dateKey: string;
-              mood: MoodType;
-              energyLevel?: EnergyLevel;
-              stressLevel?: StressLevel;
-              gratitudeItems: GratitudeItem[];
-              moments: MomentItem[];
-              alreadyExists: boolean;
-            };
-          await saveDailyMetric(
-            uid,
-            dateKey,
-            { mood, energyLevel, stressLevel, gratitudeItems, moments },
-            alreadyExists
-          );
-        }
-        const remaining = removeMutation(uid, item.id);
+    const run = (async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setSyncStatus((prev) => ({
           ...prev,
-          pendingCount: remaining.length,
-        }));
-      } catch (err) {
-        setSyncStatus((prev) => ({
-          ...prev,
-          status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
-          errorMessage: toArabicErrorMessage(err),
+          status: 'offline',
+          pendingCount: getPendingMutations(uid).length,
         }));
         return;
       }
-    }
 
-    setSyncStatus({
-      status: 'synced',
-      pendingCount: 0,
-      lastSyncedAt: new Date().toISOString(),
-      errorMessage: null,
-    });
-  }, [uid]);
+      const queue = getPendingMutations(uid);
+      if (queue.length === 0) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          status: 'synced',
+          pendingCount: 0,
+          errorMessage: null,
+        }));
+        return;
+      }
+
+      setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
+
+      for (const item of queue) {
+        if (activeUidRef.current !== uid) return;
+        try {
+          if (item.kind === 'habit_entry_set') {
+            const { habitId, dateKey, status, alreadyExists } = item.payload as {
+              habitId: string;
+              dateKey: string;
+              status: HabitEntryStatus;
+              alreadyExists: boolean;
+            };
+            await upsertHabitEntry(uid, habitId, dateKey, status, alreadyExists);
+          } else if (item.kind === 'habit_entry_delete') {
+            const { habitId, dateKey } = item.payload as { habitId: string; dateKey: string };
+            await removeHabitEntry(uid, habitId, dateKey);
+          } else if (item.kind === 'daily_metric_upsert') {
+            const { dateKey, mood, energyLevel, stressLevel, gratitudeItems, moments, alreadyExists } =
+              item.payload as {
+                dateKey: string;
+                mood: MoodType;
+                energyLevel?: EnergyLevel;
+                stressLevel?: StressLevel;
+                gratitudeItems: GratitudeItem[];
+                moments: MomentItem[];
+                alreadyExists: boolean;
+              };
+            await saveDailyMetric(
+              uid,
+              dateKey,
+              { mood, energyLevel, stressLevel, gratitudeItems, moments },
+              alreadyExists
+            );
+          }
+          const remaining = removeMutation(uid, item.id);
+          setSyncStatus((prev) => ({
+            ...prev,
+            pendingCount: remaining.length,
+          }));
+        } catch (err) {
+          if (isPermissionDeniedError(err)) {
+            // Freeze access cleanly while keeping pending_mutations & local cache intact until re-approval
+            setSyncStatus((prev) => ({
+              ...prev,
+              status: 'error',
+              errorMessage: toArabicErrorMessage(err),
+            }));
+            void refreshSession();
+            return;
+          }
+          setSyncStatus((prev) => ({
+            ...prev,
+            status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+            errorMessage: toArabicErrorMessage(err),
+          }));
+          return;
+        }
+      }
+
+      setSyncStatus({
+        status: 'synced',
+        pendingCount: 0,
+        lastSyncedAt: new Date().toISOString(),
+        errorMessage: null,
+      });
+    })();
+
+    inFlightFlushRef.current = run;
+    try {
+      await run;
+    } finally {
+      if (inFlightFlushRef.current === run) {
+        inFlightFlushRef.current = null;
+      }
+    }
+  }, [refreshSession, uid]);
 
   const reloadAll = useCallback(async () => {
     if (!uid) return;
@@ -257,6 +292,9 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       });
     } catch (err) {
       if (activeUidRef.current !== uid) return;
+      if (isPermissionDeniedError(err)) {
+        void refreshSession();
+      }
       const msg = toArabicErrorMessage(err);
       setError(msg);
       setSyncStatus((prev) => ({

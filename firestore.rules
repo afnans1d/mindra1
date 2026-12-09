@@ -12,6 +12,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'afnanva59@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -44,6 +52,17 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
 
+    function hasActiveLicense(userId) {
+      let userData = get(/databases/$(database)/documents/users/$(userId)).data;
+      return userDocExists(userId)
+        && ('accountStatus' in userData)
+        && userData.accountStatus == 'approved'
+        && ('licenseStatus' in userData)
+        && userData.licenseStatus == 'active'
+        && ('licenseType' in userData)
+        && userData.licenseType == 'lifetime';
+    }
+
     function habitExists(userId, habitId) {
       return exists(/databases/$(database)/documents/users/$(userId)/habits/$(habitId));
     }
@@ -60,17 +79,91 @@ service cloud.firestore {
         && (!('colorTheme' in prefs) || prefs.colorTheme in ['sky_mist', 'dawn_rose', 'twilight_lavender', 'sunset_amber', 'meadow_dew', 'sunlit_citrus', 'velvet_nectar']);
     }
 
+    function isValidAccountStatus(status) {
+      return status is string && status in ['pending', 'approved', 'rejected', 'suspended'];
+    }
+
+    function isValidLicenseType(licenseType) {
+      return licenseType is string && licenseType in ['none', 'lifetime'];
+    }
+
+    function isValidLicenseStatus(licenseStatus) {
+      return licenseStatus is string && licenseStatus in ['inactive', 'active', 'revoked'];
+    }
+
     function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'preferences', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'preferences', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'photoURL', 'preferences',
+          'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
+          'reviewedBy', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'preferences',
+          'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
+          'reviewedAt', 'reviewedBy', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
         && data.uid == userId
-        && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() <= 80
         && data.email is string && data.email.size() <= 254
         && data.photoURL is string && data.photoURL.size() <= 1000
         && isValidPreferences(data.preferences)
+        && isValidAccountStatus(data.accountStatus)
+        && isValidLicenseType(data.licenseType)
+        && isValidLicenseStatus(data.licenseStatus)
+        && data.maxDevices is int && data.maxDevices == 2
+        && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
+        && data.reviewedBy is string && data.reviewedBy.size() <= 254
+        && data.reviewNote is string && data.reviewNote.size() <= 400
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSlot(data, userId, slotId) {
+      return data.keys().hasAll([
+          'userId', 'slotId', 'deviceId', 'label', 'userAgentShort', 'createdAt', 'lastSeenAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'slotId', 'deviceId', 'label', 'userAgentShort', 'createdAt', 'lastSeenAt'
+        ])
+        && data.userId == userId
+        && slotId in ['slot_1', 'slot_2']
+        && data.slotId == slotId
+        && data.deviceId is string && data.deviceId.size() >= 8 && data.deviceId.size() <= 128 && data.deviceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.userAgentShort is string && data.userAgentShort.size() <= 160
+        && data.createdAt is timestamp
+        && data.lastSeenAt is timestamp;
+    }
+
+    function isValidAdminReviewLog(data) {
+      return data.keys().hasAll([
+          'targetUid', 'targetEmail', 'targetDisplayName', 'action',
+          'previousAccountStatus', 'nextAccountStatus',
+          'previousLicenseStatus', 'nextLicenseStatus',
+          'note', 'actorUid', 'actorEmail', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'targetUid', 'targetEmail', 'targetDisplayName', 'action',
+          'previousAccountStatus', 'nextAccountStatus',
+          'previousLicenseStatus', 'nextLicenseStatus',
+          'note', 'actorUid', 'actorEmail', 'createdAt'
+        ])
+        && isValidId(data.targetUid)
+        && data.targetEmail is string && data.targetEmail.size() <= 254
+        && data.targetDisplayName is string && data.targetDisplayName.size() <= 80
+        && data.action in [
+          'approve', 'reject', 'suspend', 'reactivate',
+          'revoke_license', 'remove_device', 'reset_devices'
+        ]
+        && data.previousAccountStatus is string && data.previousAccountStatus.size() <= 32
+        && data.nextAccountStatus is string && data.nextAccountStatus.size() <= 32
+        && data.previousLicenseStatus is string && data.previousLicenseStatus.size() <= 32
+        && data.nextLicenseStatus is string && data.nextLicenseStatus.size() <= 32
+        && data.note is string && data.note.size() <= 400
+        && data.actorUid == request.auth.uid
+        && data.actorEmail is string && data.actorEmail.size() <= 254
+        && data.actorEmail.lower() == request.auth.token.email.lower()
+        && data.createdAt is timestamp;
     }
 
     function isValidHabit(data, userId) {
@@ -157,44 +250,168 @@ service cloud.firestore {
     }
 
     // --- Collection Rules ---
+    match /adminReviewLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && isValidAdminReviewLog(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
 
       allow create: if isValidId(userId)
         && isVerifiedOwner(userId)
         && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().accountStatus == 'pending'
+        && incoming().licenseType == 'none'
+        && incoming().licenseStatus == 'inactive'
+        && incoming().maxDevices == 2
+        && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null)
+        && incoming().reviewedBy == ''
+        && incoming().reviewNote == ''
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
       allow update: if isValidId(userId)
-        && isVerifiedOwner(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (
+          !('uid' in existing())
+          || !(existing().uid is string)
+          || existing().uid != userId
+          || incoming().uid == existing().uid
+        )
+        && (
+          !('createdAt' in existing())
+          || !(existing().createdAt is timestamp)
+          || incoming().createdAt == existing().createdAt
+        )
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferences', 'updatedAt'])
+          // Tier 1: Verified Admin updating review & lifetime license state (plus non-destructive missing-field backfill for legacy docs)
+          (
+            isAdmin()
+            && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null || incoming().reviewedAt == request.time)
+            && (incoming().reviewedBy == '' || incoming().reviewedBy.lower() == request.auth.token.email.lower())
+            && (!('displayName' in existing()) || !(existing().displayName is string) || incoming().displayName == existing().displayName)
+            && (!('email' in existing()) || !(existing().email is string) || incoming().email == existing().email)
+            && (!('photoURL' in existing()) || !(existing().photoURL is string) || incoming().photoURL == existing().photoURL)
+            && (
+              !('preferences' in existing())
+              || (isValidPreferences(existing().preferences) && incoming().preferences == existing().preferences)
+              || (!isValidPreferences(existing().preferences) && isValidPreferences(incoming().preferences))
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid', 'displayName', 'email', 'photoURL', 'preferences', 'createdAt',
+              'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
+              'reviewedAt', 'reviewedBy', 'reviewNote', 'updatedAt'
+            ])
+          )
+          // Tier 2: One-time legacy user backfill strictly to pending / inactive (no auto-grant, non-destructive to existing fields)
+          || (
+            isVerifiedOwner(userId)
+            && !('accountStatus' in existing())
+            && incoming().accountStatus == 'pending'
+            && incoming().licenseType == 'none'
+            && incoming().licenseStatus == 'inactive'
+            && incoming().maxDevices == 2
+            && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null)
+            && incoming().reviewedBy == ''
+            && incoming().reviewNote == ''
+            && (!('displayName' in existing()) || !(existing().displayName is string) || incoming().displayName == existing().displayName)
+            && (!('email' in existing()) || !(existing().email is string) || incoming().email == existing().email)
+            && (!('photoURL' in existing()) || !(existing().photoURL is string) || incoming().photoURL == existing().photoURL)
+            && (
+              !('preferences' in existing())
+              || (isValidPreferences(existing().preferences) && incoming().preferences == existing().preferences)
+              || (!isValidPreferences(existing().preferences) && isValidPreferences(incoming().preferences))
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid', 'displayName', 'email', 'photoURL', 'preferences', 'createdAt',
+              'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
+              'reviewedAt', 'reviewedBy', 'reviewNote', 'updatedAt'
+            ])
+          )
+          // Tier 3: Licensed owner updating only profile/preferences without touching review/license fields
+          || (
+            isVerifiedOwner(userId)
+            && ('accountStatus' in existing())
+            && existing().accountStatus == 'approved'
+            && existing().licenseStatus == 'active'
+            && existing().licenseType == 'lifetime'
+            && incoming().accountStatus == existing().accountStatus
+            && incoming().licenseType == existing().licenseType
+            && incoming().licenseStatus == existing().licenseStatus
+            && incoming().maxDevices == existing().maxDevices
+            && incoming().reviewedBy == existing().reviewedBy
+            && incoming().reviewNote == existing().reviewNote
+            && (
+              (!('reviewedAt' in existing()) && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null))
+              || (('reviewedAt' in existing()) && ('reviewedAt' in incoming()) && incoming().reviewedAt == existing().reviewedAt)
+            )
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferences', 'updatedAt'])
+            )
+          )
         );
 
-      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
 
-      // Habits
+      // Registered Device Slots (max 2 devices per account, Admin-only removal/reset)
+      match /devices/{slotId} {
+        allow get: if isValidId(userId) && isValidId(slotId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if (isVerifiedOwner(userId) && existing().userId == request.auth.uid) || isAdmin();
+
+        allow create: if isValidId(userId) && isValidId(slotId)
+          && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
+          && isValidDeviceSlot(incoming(), userId, slotId)
+          && incoming().userId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().lastSeenAt == request.time;
+
+        allow update: if isValidId(userId) && isValidId(slotId)
+          && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
+          && isValidDeviceSlot(incoming(), userId, slotId)
+          && incoming().userId == existing().userId
+          && incoming().slotId == existing().slotId
+          && incoming().deviceId == existing().deviceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().lastSeenAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'userAgentShort', 'lastSeenAt']);
+
+        allow delete: if isValidId(userId) && isValidId(slotId)
+          && (
+            isAdmin()
+            || (isVerifiedOwner(userId) && hasActiveLicense(userId) && !existsAfter(/databases/$(database)/documents/users/$(userId)))
+          );
+      }
+
+      // Habits (Gated by Active Lifetime License)
       match /habits/{habitId} {
-        allow get: if isValidId(userId) && isValidId(habitId) && isVerifiedOwner(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(habitId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
 
         allow create: if isValidId(userId) && isValidId(habitId)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidHabit(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
         allow update: if isValidId(userId) && isValidId(habitId)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidHabit(incoming(), userId)
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
@@ -207,24 +424,25 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['color', 'updatedAt'])
           );
 
-        allow delete: if isValidId(userId) && isValidId(habitId) && isVerifiedOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(habitId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
       }
 
-      // Habit Entries
+      // Habit Entries (Gated by Active Lifetime License)
       match /habitEntries/{entryId} {
-        allow get: if isValidId(userId) && isValidId(entryId) && isVerifiedOwner(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(entryId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
 
         allow create: if isValidId(userId) && isValidId(entryId)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidHabitEntry(incoming(), userId, entryId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && userDocExists(userId)
           && habitExists(userId, incoming().habitId);
 
         allow update: if isValidId(userId) && isValidId(entryId)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidHabitEntry(incoming(), userId, entryId)
           && incoming().userId == existing().userId
           && incoming().habitId == existing().habitId
@@ -233,46 +451,48 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
 
-        allow delete: if isValidId(userId) && isValidId(entryId) && isVerifiedOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(entryId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
       }
 
-      // Journal Notes
+      // Journal Notes (Gated by Active Lifetime License)
       match /notes/{noteId} {
-        allow get: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
 
         allow create: if isValidId(userId) && isValidId(noteId)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidNote(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
         allow update: if isValidId(userId) && isValidId(noteId)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidNote(incoming(), userId)
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'dateKey', 'updatedAt']);
 
-        allow delete: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
       }
 
-      // Daily Metrics (Mood, Gratitude, Moments)
+      // Daily Metrics (Mood, Gratitude, Moments - Gated by Active Lifetime License)
       match /dailyMetrics/{dateKey} {
-        allow get: if isValidId(userId) && isDateKey(dateKey) && isVerifiedOwner(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isValidId(userId) && isDateKey(dateKey) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
 
         allow create: if isValidId(userId) && isDateKey(dateKey)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidDailyMetric(incoming(), userId, dateKey)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
         allow update: if isValidId(userId) && isDateKey(dateKey)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidDailyMetric(incoming(), userId, dateKey)
           && incoming().userId == existing().userId
           && incoming().dateKey == existing().dateKey
@@ -280,23 +500,24 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'energyLevel', 'stressLevel', 'gratitudeItems', 'moments', 'updatedAt']);
 
-        allow delete: if isValidId(userId) && isDateKey(dateKey) && isVerifiedOwner(userId);
+        allow delete: if isValidId(userId) && isDateKey(dateKey) && isVerifiedOwner(userId) && hasActiveLicense(userId);
       }
 
-      // Monthly Goals
+      // Monthly Goals (Gated by Active Lifetime License)
       match /monthlyGoals/{goalId} {
-        allow get: if isValidId(userId) && isValidId(goalId) && isVerifiedOwner(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(goalId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
 
         allow create: if isValidId(userId) && isValidId(goalId)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidMonthlyGoal(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
         allow update: if isValidId(userId) && isValidId(goalId)
           && isVerifiedOwner(userId)
+          && hasActiveLicense(userId)
           && isValidMonthlyGoal(incoming(), userId)
           && incoming().userId == existing().userId
           && incoming().monthKey == existing().monthKey
@@ -308,7 +529,7 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'completed', 'updatedAt'])
           );
 
-        allow delete: if isValidId(userId) && isValidId(goalId) && isVerifiedOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(goalId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
       }
     }
   }

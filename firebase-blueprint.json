@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "User account profile and personal preferences isolated per UID.",
+      "description": "User account profile, personal preferences, review status, and lifetime license isolated per UID.",
       "type": "object",
       "properties": {
         "uid": {
@@ -52,6 +52,33 @@
             }
           }
         },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected", "suspended"]
+        },
+        "licenseType": {
+          "type": "string",
+          "enum": ["none", "lifetime"]
+        },
+        "licenseStatus": {
+          "type": "string",
+          "enum": ["inactive", "active", "revoked"]
+        },
+        "maxDevices": {
+          "type": "integer"
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 400
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -61,7 +88,142 @@
           "format": "date-time"
         }
       },
-      "required": ["uid", "displayName", "email", "preferences", "createdAt", "updatedAt"]
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "preferences",
+        "accountStatus",
+        "licenseType",
+        "licenseStatus",
+        "maxDevices",
+        "reviewedBy",
+        "reviewNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeviceSlot": {
+      "title": "DeviceSlot",
+      "description": "Authorized device slot (slot_1 or slot_2) enforcing the 2-device maximum per licensed account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slotId": {
+          "type": "string",
+          "enum": ["slot_1", "slot_2"]
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "userAgentShort": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "slotId", "deviceId", "label", "userAgentShort", "createdAt", "lastSeenAt"]
+    },
+    "AdminReviewLog": {
+      "title": "AdminReviewLog",
+      "description": "Immutable admin audit trail recording approvals, rejections, suspensions, revocations, and device resets.",
+      "type": "object",
+      "properties": {
+        "targetUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "targetDisplayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject",
+            "suspend",
+            "reactivate",
+            "revoke_license",
+            "remove_device",
+            "reset_devices"
+          ]
+        },
+        "previousAccountStatus": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "nextAccountStatus": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "previousLicenseStatus": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "nextLicenseStatus": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "targetUid",
+        "targetEmail",
+        "targetDisplayName",
+        "action",
+        "previousAccountStatus",
+        "nextAccountStatus",
+        "previousLicenseStatus",
+        "nextLicenseStatus",
+        "note",
+        "actorUid",
+        "actorEmail",
+        "createdAt"
+      ]
     },
     "Habit": {
       "title": "Habit",
@@ -288,11 +450,19 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile and preferences document owned strictly by {userId}."
+      "description": "Private user profile, review status, lifetime license, and preferences owned by {userId}."
+    },
+    "/users/{userId}/devices/{slotId}": {
+      "schema": { "$ref": "#/entities/DeviceSlot" },
+      "description": "Fixed 2-slot authorized device registry (slot_1 and slot_2) per licensed account."
+    },
+    "/adminReviewLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminReviewLog" },
+      "description": "Immutable administrative decision audit log readable and appendable by verified admin only."
     },
     "/users/{userId}/habits/{habitId}": {
       "schema": { "$ref": "#/entities/Habit" },
-      "description": "User-owned habits collection."
+      "description": "User-owned habits collection (gated by active lifetime license)."
     },
     "/users/{userId}/habitEntries/{entryId}": {
       "schema": { "$ref": "#/entities/HabitEntry" },

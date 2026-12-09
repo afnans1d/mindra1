@@ -15,11 +15,12 @@ import {
 } from 'firebase/auth';
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -42,7 +43,18 @@ import {
   clearUserLocalStore,
   setActiveStorageUid,
 } from '../lib/sync/offlineStore';
-import type { UserPreferences, UserProfile } from '../types/user';
+import {
+  buildMissingLegacyUserFieldsPatch,
+  sanitizeLegacyPreferences,
+} from './legacyProfileHelper';
+import {
+  isProfileApprovedAndLicensed,
+  type AccountStatus,
+  type LicenseStatus,
+  type LicenseType,
+  type UserPreferences,
+  type UserProfile,
+} from '../types/user';
 
 const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'light',
@@ -114,6 +126,51 @@ export async function signOutUser(uid?: string): Promise<void> {
   }
 }
 
+function parsePreferencesFromDoc(data: Record<string, unknown>): UserPreferences {
+  return sanitizeLegacyPreferences(data.preferences);
+}
+
+export function mapDocToUserProfile(
+  user: User,
+  data: Record<string, unknown>
+): UserProfile {
+  const prefs = parsePreferencesFromDoc(data);
+  const nextDisplayName = String(data.displayName || user.displayName || '').slice(0, 80);
+  const nextPhotoURL = String(user.photoURL || data.photoURL || '').slice(0, 1000);
+  const nextEmail = String(user.email || data.email || '').slice(0, 254);
+
+  const hasStatusField = typeof data.accountStatus === 'string';
+  const accountStatus: AccountStatus =
+    data.accountStatus === 'approved' ||
+    data.accountStatus === 'rejected' ||
+    data.accountStatus === 'suspended'
+      ? data.accountStatus
+      : 'pending';
+  const licenseType: LicenseType = data.licenseType === 'lifetime' ? 'lifetime' : 'none';
+  const licenseStatus: LicenseStatus =
+    data.licenseStatus === 'active' || data.licenseStatus === 'revoked'
+      ? data.licenseStatus
+      : 'inactive';
+
+  return {
+    uid: user.uid,
+    displayName: nextDisplayName,
+    email: nextEmail,
+    photoURL: nextPhotoURL,
+    preferences: prefs,
+    accountStatus: hasStatusField ? accountStatus : 'pending',
+    licenseType: hasStatusField ? licenseType : 'none',
+    licenseStatus: hasStatusField ? licenseStatus : 'inactive',
+    maxDevices: typeof data.maxDevices === 'number' ? data.maxDevices : 2,
+    reviewedAt: timestampToIso(data.reviewedAt) ?? null,
+    reviewedBy: String(data.reviewedBy || ''),
+    reviewNote: String(data.reviewNote || ''),
+    isLegacyUnmigrated: !hasStatusField,
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
+}
+
 export interface EnsureUserProfileResult {
   profile: UserProfile;
   isNewAccount: boolean;
@@ -128,7 +185,11 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
 
   let snap;
   try {
-    snap = await getDoc(ref);
+    try {
+      snap = await getDocFromServer(ref);
+    } catch {
+      snap = await getDoc(ref);
+    }
   } catch (error) {
     const msg = error instanceof Error ? error.message.toLowerCase() : '';
     if (msg.includes('client is offline') || msg.includes('unavailable')) {
@@ -145,38 +206,47 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
   }
 
   if (snap.exists()) {
-    const data = snap.data();
-    const prefs: UserPreferences = {
-      theme: data.preferences?.theme === 'dark' ? 'dark' : 'light',
-      locale: data.preferences?.locale === 'en' ? 'en' : 'ar',
-      weekStartsOn:
-        typeof data.preferences?.weekStartsOn === 'number' &&
-        Number.isInteger(data.preferences.weekStartsOn) &&
-        data.preferences.weekStartsOn >= 0 &&
-        data.preferences.weekStartsOn <= 6
-          ? (data.preferences.weekStartsOn as UserPreferences['weekStartsOn'])
-          : 6,
-      colorTheme:
-        data.preferences?.colorTheme === 'twilight_lavender'
-          ? 'velvet_nectar'
-          : isValidColorThemeId(data.preferences?.colorTheme)
-            ? data.preferences.colorTheme
-            : DEFAULT_COLOR_THEME,
-    };
+    const data = snap.data() as Record<string, unknown>;
+    const mapped = mapDocToUserProfile(user, data);
 
-    const nextDisplayName = (data.displayName || user.displayName || '').slice(0, 80);
-    const nextPhotoURL = (user.photoURL || data.photoURL || '').slice(0, 1000);
-    const nextEmail = (user.email || data.email || '').slice(0, 254);
+    // One-time safe backfill for legacy user accounts strictly to pending/inactive (never auto-approve, never overwrite existing fields)
+    if (mapped.isLegacyUnmigrated && user.emailVerified) {
+      try {
+        const missingPatch = buildMissingLegacyUserFieldsPatch({
+          uid: user.uid,
+          rawData: data,
+          fallbackDisplayName: mapped.displayName,
+          fallbackEmail: mapped.email,
+          fallbackPhotoURL: mapped.photoURL,
+        });
+        await updateDoc(ref, {
+          ...missingPatch,
+          accountStatus: 'pending',
+          licenseType: 'none',
+          licenseStatus: 'inactive',
+          maxDevices: 2,
+          reviewedAt: null,
+          reviewedBy: '',
+          reviewNote: '',
+          updatedAt: serverTimestamp(),
+        });
+        mapped.isLegacyUnmigrated = false;
+      } catch {
+        // Keep mapped pending/inactive state even if offline; Firestore rules block subcollections regardless
+      }
+    }
 
     if (
       user.emailVerified &&
-      (nextPhotoURL !== (data.photoURL || '') || nextEmail !== (data.email || ''))
+      isProfileApprovedAndLicensed(mapped) &&
+      (mapped.photoURL !== String(data.photoURL || '') ||
+        mapped.email !== String(data.email || ''))
     ) {
       try {
         await updateDoc(ref, {
-          displayName: nextDisplayName,
-          photoURL: nextPhotoURL,
-          email: nextEmail,
+          displayName: mapped.displayName,
+          photoURL: mapped.photoURL,
+          email: mapped.email,
           updatedAt: serverTimestamp(),
         });
       } catch (error) {
@@ -185,15 +255,7 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
     }
 
     return {
-      profile: {
-        uid: user.uid,
-        displayName: nextDisplayName,
-        email: nextEmail,
-        photoURL: nextPhotoURL,
-        preferences: prefs,
-        createdAt: timestampToIso(data.createdAt),
-        updatedAt: timestampToIso(data.updatedAt),
-      },
+      profile: mapped,
       isNewAccount: false,
     };
   }
@@ -205,6 +267,13 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
     email: (user.email || '').slice(0, 254),
     photoURL: (user.photoURL || '').slice(0, 1000),
     preferences: DEFAULT_PREFERENCES,
+    accountStatus: 'pending',
+    licenseType: 'none',
+    licenseStatus: 'inactive',
+    maxDevices: 2,
+    reviewedAt: null,
+    reviewedBy: '',
+    reviewNote: '',
   };
 
   if (!user.emailVerified) {
@@ -218,6 +287,13 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
       email: fallbackProfile.email,
       photoURL: fallbackProfile.photoURL,
       preferences: DEFAULT_PREFERENCES,
+      accountStatus: 'pending',
+      licenseType: 'none',
+      licenseStatus: 'inactive',
+      maxDevices: 2,
+      reviewedAt: null,
+      reviewedBy: '',
+      reviewNote: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -226,6 +302,25 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
   }
 
   return { profile: fallbackProfile, isNewAccount: true };
+}
+
+export function subscribeUserProfile(
+  user: User,
+  onProfile: (profile: UserProfile) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const ref = doc(db, 'users', user.uid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      onProfile(mapDocToUserProfile(user, snap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
 }
 
 export async function updateUserDisplayName(user: User, displayName: string): Promise<string> {
@@ -348,7 +443,22 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
     }
 
     try {
-      await deleteDoc(doc(db, 'users', uid));
+      const devicesQuery = query(
+        collection(db, 'users', uid, 'devices'),
+        where('userId', '==', uid)
+      );
+      let devicesSnap;
+      try {
+        devicesSnap = await getDocsFromServer(devicesQuery);
+      } catch {
+        devicesSnap = await getDocs(devicesQuery);
+      }
+      const userDeleteBatch = writeBatch(db);
+      for (const d of devicesSnap.docs) {
+        userDeleteBatch.delete(d.ref);
+      }
+      userDeleteBatch.delete(doc(db, 'users', uid));
+      await userDeleteBatch.commit();
     } catch (error) {
       const code = getAuthErrorCode(error).toLowerCase();
       if (code !== 'not-found') {
