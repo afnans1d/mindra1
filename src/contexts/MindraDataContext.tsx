@@ -8,13 +8,14 @@ import React, {
   useState,
 } from 'react';
 import {
+  clearCalendarPlannerStore,
   loadCalendarPlannerStore,
   saveCalendarPlannerStore,
   type CalendarPlannerStore,
 } from '../lib/calendarPlannerStorage';
 import { toArabicErrorMessage } from '../lib/firestoreError';
 import { HERO_BANNER_STORE_KEY, type StoredHeroBanner } from '../lib/headerMedia';
-import { readUserStore, writeUserStore } from '../lib/sync/offlineStore';
+import { readUserStore, removeUserStoreKey, writeUserStore } from '../lib/sync/offlineStore';
 import {
   createInitialSyncStatus,
   enqueueMutation,
@@ -210,12 +211,22 @@ function mergeMetricsWithPending(uid: string, cloudMetrics: DailyMetric[]): Dail
   return Array.from(map.values());
 }
 
-function hasCalendarContent(store: CalendarPlannerStore): boolean {
-  return (
-    store.mode !== 'both' ||
-    Object.keys(store.days).length > 0 ||
-    Object.keys(store.months).length > 0
-  );
+export type CloudAppStateResolution = 'apply' | 'reset_to_default' | 'ignore';
+
+export function resolveCloudAppStateSnapshot(params: {
+  exists: boolean;
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+  hasPendingMutation: boolean;
+  inFlightSaveCount: number;
+}): CloudAppStateResolution {
+  if (params.hasPendingMutation || params.inFlightSaveCount > 0 || params.hasPendingWrites) {
+    return 'ignore';
+  }
+  if (!params.exists) {
+    return params.fromCache ? 'ignore' : 'reset_to_default';
+  }
+  return 'apply';
 }
 
 export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -237,7 +248,8 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const activeUidRef = useRef<string | null>(null);
   activeUidRef.current = uid;
   const inFlightFlushRef = useRef<Promise<void> | null>(null);
-  const localBannerUpdatedAtRef = useRef<number>(0);
+  const inFlightBannerSavesRef = useRef<number>(0);
+  const inFlightCalendarSavesRef = useRef<number>(0);
   const localCalendarUpdatedAtRef = useRef<number>(0);
   const calendarSyncTimerRef = useRef<number | null>(null);
   const calendarLatestRef = useRef<CalendarPlannerStore>(EMPTY_CALENDAR_STORE);
@@ -421,14 +433,27 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         monthlyGoals: g,
       });
 
+      const pendingList = getPendingMutations(uid);
+      const hasPendingBanner = pendingList.some((m) => m.kind === 'hero_banner_set');
+      const hasPendingCalendar = pendingList.some((m) => m.kind === 'calendar_planner_set');
+
       if (cloudBanner.exists) {
         setHeroBanner(cloudBanner.banner);
         persistSnapshot(uid, { heroBanner: cloudBanner.banner });
+      } else if (!hasPendingBanner && inFlightBannerSavesRef.current === 0) {
+        const defaultBanner: StoredHeroBanner = { mode: 'default' };
+        setHeroBanner(defaultBanner);
+        removeUserStoreKey(uid, HERO_BANNER_STORE_KEY);
       }
+
       if (cloudCalendar.exists) {
         calendarLatestRef.current = cloudCalendar.store;
         setCalendarPlanner(cloudCalendar.store);
         persistSnapshot(uid, { calendarPlanner: cloudCalendar.store });
+      } else if (!hasPendingCalendar && inFlightCalendarSavesRef.current === 0 && !calendarSyncTimerRef.current) {
+        calendarLatestRef.current = EMPTY_CALENDAR_STORE;
+        setCalendarPlanner(EMPTY_CALENDAR_STORE);
+        clearCalendarPlannerStore(uid);
       }
 
       setSyncStatus({
@@ -464,7 +489,8 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     if (!uid) {
-      localBannerUpdatedAtRef.current = 0;
+      inFlightBannerSavesRef.current = 0;
+      inFlightCalendarSavesRef.current = 0;
       localCalendarUpdatedAtRef.current = 0;
       calendarLatestRef.current = EMPTY_CALENDAR_STORE;
       setHabits([]);
@@ -491,7 +517,8 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     });
     const cachedCalendar = loadCalendarPlannerStore(uid);
 
-    localBannerUpdatedAtRef.current = cachedBanner.updatedAt ?? 0;
+    inFlightBannerSavesRef.current = 0;
+    inFlightCalendarSavesRef.current = 0;
     localCalendarUpdatedAtRef.current = 0;
     calendarLatestRef.current = cachedCalendar;
 
@@ -621,29 +648,26 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       handleListenerError
     );
 
-    let migratedLocalBannerOnce = false;
     const unsubHeroBanner = subscribeHeroBannerCloud(
       uid,
-      ({ exists, banner }) => {
+      ({ exists, banner, fromCache, hasPendingWrites }) => {
         if (activeUidRef.current !== uid) return;
         markSettled('banner');
         const hasPendingBanner = getPendingMutations(uid).some(
           (m) => m.kind === 'hero_banner_set'
         );
-        if (hasPendingBanner) return;
-
-        if (!exists) {
-          if (!migratedLocalBannerOnce && cachedBanner.mode !== 'default') {
-            migratedLocalBannerOnce = true;
-            const ts = cachedBanner.updatedAt || Date.now();
-            localBannerUpdatedAtRef.current = ts;
-            void saveHeroBannerCloud(uid, cachedBanner, ts).catch(() => {});
-          }
-          return;
-        }
-
-        const remoteTs = banner.updatedAt ?? 0;
-        if (remoteTs > 0 && remoteTs < localBannerUpdatedAtRef.current) {
+        const resolution = resolveCloudAppStateSnapshot({
+          exists,
+          fromCache,
+          hasPendingWrites,
+          hasPendingMutation: hasPendingBanner,
+          inFlightSaveCount: inFlightBannerSavesRef.current,
+        });
+        if (resolution === 'ignore') return;
+        if (resolution === 'reset_to_default') {
+          setHeroBanner({ mode: 'default' });
+          removeUserStoreKey(uid, HERO_BANNER_STORE_KEY);
+          markLiveSynced();
           return;
         }
         setHeroBanner(banner);
@@ -653,28 +677,28 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       handleListenerError
     );
 
-    let migratedLocalCalendarOnce = false;
     const unsubCalendar = subscribeCalendarPlannerCloud(
       uid,
-      ({ exists, store, clientUpdatedAt }) => {
+      ({ exists, store, fromCache, hasPendingWrites }) => {
         if (activeUidRef.current !== uid) return;
         markSettled('calendar');
         const hasPendingCalendar = getPendingMutations(uid).some(
           (m) => m.kind === 'calendar_planner_set'
         );
-        if (hasPendingCalendar) return;
-
-        if (!exists) {
-          if (!migratedLocalCalendarOnce && hasCalendarContent(cachedCalendar)) {
-            migratedLocalCalendarOnce = true;
-            const ts = Date.now();
-            localCalendarUpdatedAtRef.current = ts;
-            void saveCalendarPlannerCloud(uid, cachedCalendar, ts).catch(() => {});
-          }
-          return;
-        }
-
-        if (clientUpdatedAt > 0 && clientUpdatedAt < localCalendarUpdatedAtRef.current) {
+        const resolution = resolveCloudAppStateSnapshot({
+          exists,
+          fromCache,
+          hasPendingWrites,
+          hasPendingMutation: hasPendingCalendar,
+          inFlightSaveCount:
+            inFlightCalendarSavesRef.current + (calendarSyncTimerRef.current ? 1 : 0),
+        });
+        if (resolution === 'ignore') return;
+        if (resolution === 'reset_to_default') {
+          calendarLatestRef.current = EMPTY_CALENDAR_STORE;
+          setCalendarPlanner(EMPTY_CALENDAR_STORE);
+          clearCalendarPlannerStore(uid);
+          markLiveSynced();
           return;
         }
         calendarLatestRef.current = store;
@@ -701,6 +725,22 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, [flushPendingQueue, persistSnapshot, refreshSession, uid]);
 
   useEffect(() => {
+    const handleBeforeDelete = () => {
+      if (calendarSyncTimerRef.current) {
+        window.clearTimeout(calendarSyncTimerRef.current);
+        calendarSyncTimerRef.current = null;
+      }
+      inFlightBannerSavesRef.current = 0;
+      inFlightCalendarSavesRef.current = 0;
+      activeUidRef.current = null;
+    };
+    window.addEventListener('mindra:before-account-delete', handleBeforeDelete);
+    return () => {
+      window.removeEventListener('mindra:before-account-delete', handleBeforeDelete);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!uid) return;
     const onOnline = () => {
       void flushPendingQueue();
@@ -720,21 +760,21 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     (next: StoredHeroBanner) => {
       const clientUpdatedAt = Date.now();
       const stamped: StoredHeroBanner = { ...next, updatedAt: clientUpdatedAt };
-      localBannerUpdatedAtRef.current = clientUpdatedAt;
       setHeroBanner(stamped);
       if (!uid) return;
 
       persistSnapshot(uid, { heroBanner: stamped });
       setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
+      inFlightBannerSavesRef.current += 1;
 
       void saveHeroBannerCloud(uid, stamped, clientUpdatedAt)
         .then(() => {
           if (activeUidRef.current !== uid) return;
-          removeMutation(uid, 'appState:heroBanner');
+          const remaining = removeMutation(uid, 'appState:heroBanner');
           setSyncStatus((prev) => ({
             ...prev,
             status: 'synced',
-            pendingCount: getPendingMutations(uid).length,
+            pendingCount: remaining.length,
             lastSyncedAt: new Date().toISOString(),
             errorMessage: null,
           }));
@@ -753,6 +793,9 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             pendingCount: queue.length,
             errorMessage: toArabicErrorMessage(err),
           }));
+        })
+        .finally(() => {
+          inFlightBannerSavesRef.current = Math.max(0, inFlightBannerSavesRef.current - 1);
         });
     },
     [persistSnapshot, uid]
@@ -778,14 +821,15 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const snapshotToSave = calendarLatestRef.current;
         const saveTs = localCalendarUpdatedAtRef.current || Date.now();
         setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
+        inFlightCalendarSavesRef.current += 1;
         void saveCalendarPlannerCloud(uid, snapshotToSave, saveTs)
           .then(() => {
             if (activeUidRef.current !== uid) return;
-            removeMutation(uid, 'appState:calendarPlanner');
+            const remaining = removeMutation(uid, 'appState:calendarPlanner');
             setSyncStatus((prev) => ({
               ...prev,
               status: 'synced',
-              pendingCount: getPendingMutations(uid).length,
+              pendingCount: remaining.length,
               lastSyncedAt: new Date().toISOString(),
               errorMessage: null,
             }));
@@ -804,6 +848,9 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               pendingCount: queue.length,
               errorMessage: toArabicErrorMessage(err),
             }));
+          })
+          .finally(() => {
+            inFlightCalendarSavesRef.current = Math.max(0, inFlightCalendarSavesRef.current - 1);
           });
       }, 280);
     },
@@ -983,9 +1030,11 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           await upsertHabitEntry(uid, habitId, dateKey, targetStatus, Boolean(existing));
         }
         if (activeUidRef.current !== uid) return;
+        const remaining = removeMutation(uid, `entry:${entryId}`);
         setSyncStatus((prev) => ({
           ...prev,
           status: 'synced',
+          pendingCount: remaining.length,
           lastSyncedAt: new Date().toISOString(),
           errorMessage: null,
         }));
@@ -1111,9 +1160,11 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           Boolean(existing)
         );
         if (activeUidRef.current !== uid) return;
+        const remaining = removeMutation(uid, `metric:${dateKey}`);
         setSyncStatus((prev) => ({
           ...prev,
           status: 'synced',
+          pendingCount: remaining.length,
           lastSyncedAt: new Date().toISOString(),
           errorMessage: null,
         }));

@@ -107,7 +107,7 @@ service cloud.firestore {
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll([
           'uid', 'displayName', 'email', 'photoURL', 'preferences',
-          'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
+          'accountStatus', 'licenseType', 'licenseStatus',
           'reviewedBy', 'reviewNote', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
@@ -123,7 +123,7 @@ service cloud.firestore {
         && isValidAccountStatus(data.accountStatus)
         && isValidLicenseType(data.licenseType)
         && isValidLicenseStatus(data.licenseStatus)
-        && data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 999
+        && (!('maxDevices' in data) || (data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 999))
         && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
         && data.reviewedBy is string && data.reviewedBy.size() <= 254
         && data.reviewNote is string && data.reviewNote.size() <= 400
@@ -146,7 +146,7 @@ service cloud.firestore {
           && inc.accountStatus == 'pending'
           && inc.licenseType == 'none'
           && inc.licenseStatus == 'inactive'
-          && inc.maxDevices == 2
+          && (!('maxDevices' in inc) || inc.maxDevices == 2)
           && (!('reviewedAt' in inc) || inc.reviewedAt == null)
           && inc.reviewedBy == ''
           && inc.reviewNote == ''
@@ -171,7 +171,6 @@ service cloud.firestore {
         && ('accountStatus' in ex)
         && ('licenseType' in ex)
         && ('licenseStatus' in ex)
-        && ('maxDevices' in ex)
         && ('reviewedBy' in ex)
         && ('reviewNote' in ex)
         && (
@@ -185,7 +184,10 @@ service cloud.firestore {
         && inc.accountStatus == ex.accountStatus
         && inc.licenseType == ex.licenseType
         && inc.licenseStatus == ex.licenseStatus
-        && inc.maxDevices == ex.maxDevices
+        && (
+          (!('maxDevices' in ex) && !('maxDevices' in inc))
+          || (('maxDevices' in ex) && ('maxDevices' in inc) && inc.maxDevices == ex.maxDevices)
+        )
         && inc.reviewedBy == ex.reviewedBy
         && inc.reviewNote == ex.reviewNote
         && (
@@ -396,7 +398,7 @@ service cloud.firestore {
         && incoming().accountStatus == 'pending'
         && incoming().licenseType == 'none'
         && incoming().licenseStatus == 'inactive'
-        && incoming().maxDevices == 2
+        && !('maxDevices' in incoming())
         && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null)
         && incoming().reviewedBy == ''
         && incoming().reviewNote == ''
@@ -434,6 +436,7 @@ service cloud.firestore {
           && (
             isAdmin()
             || (hasAppAccess(userId) && !existsAfter(/databases/$(database)/documents/users/$(userId)))
+            || (isVerifiedOwner(userId) && !userDocExists(userId))
           );
       }
 

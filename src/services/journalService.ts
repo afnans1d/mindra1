@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -223,28 +224,55 @@ export async function saveDailyMetric(
   const energyLevel: EnergyLevel = data.energyLevel ?? '';
   const stressLevel: StressLevel = data.stressLevel ?? '';
 
+  const updatePayload = {
+    mood: data.mood,
+    energyLevel,
+    stressLevel,
+    gratitudeItems: cleanGratitude,
+    moments: cleanMoments,
+    updatedAt: serverTimestamp(),
+  };
+  const setPayload = {
+    userId: uid,
+    dateKey,
+    ...updatePayload,
+    createdAt: serverTimestamp(),
+  };
+
   try {
     if (alreadyExists) {
-      await updateDoc(ref, {
-        mood: data.mood,
-        energyLevel,
-        stressLevel,
-        gratitudeItems: cleanGratitude,
-        moments: cleanMoments,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, updatePayload);
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '').toLowerCase()
+            : '';
+        if (code.includes('not-found')) {
+          await setDoc(ref, setPayload);
+        } else {
+          throw err;
+        }
+      }
     } else {
-      await setDoc(ref, {
-        userId: uid,
-        dateKey,
-        mood: data.mood,
-        energyLevel,
-        stressLevel,
-        gratitudeItems: cleanGratitude,
-        moments: cleanMoments,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(ref, setPayload);
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '').toLowerCase()
+            : '';
+        if (code.includes('permission-denied')) {
+          const serverSnap = await getDocFromServer(ref);
+          if (serverSnap.exists()) {
+            await updateDoc(ref, updatePayload);
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -38,6 +38,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
   const [displayNameInput, setDisplayNameInput] = useState(
     profile?.displayName || user?.displayName || ''
   );
+
+  useEffect(() => {
+    const nextRemoteName = profile?.displayName ?? user?.displayName ?? '';
+    if (typeof document !== 'undefined' && document.activeElement?.id === 'settings-name') {
+      return;
+    }
+    setDisplayNameInput(nextRemoteName);
+  }, [profile?.displayName, user?.displayName]);
   const [nameSaving, setNameSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);

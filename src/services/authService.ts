@@ -18,8 +18,8 @@ import {
   doc,
   getDoc,
   getDocFromServer,
-  getDocs,
   getDocsFromServer,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -30,11 +30,18 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { clearCalendarPlannerStore } from '../lib/calendarPlannerStorage';
-import { auth, db, ensureFirestoreOnline, googleProvider } from '../lib/firebase';
+import {
+  auth,
+  db,
+  deleteUserStorageFiles,
+  ensureFirestoreOnline,
+  googleProvider,
+} from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreError';
 import { DEFAULT_COLOR_THEME } from '../lib/themePalettes';
 import {
   clearAllMindraBrowserData,
+  clearMindraIndexedDbAndCaches,
   clearTourSeenOnce,
   clearUserLocalStore,
   setActiveStorageUid,
@@ -133,6 +140,7 @@ export async function signOutUser(uid?: string): Promise<void> {
   if (auth) {
     await signOut(auth);
   }
+  await clearMindraIndexedDbAndCaches();
 }
 
 function parsePreferencesFromDoc(data: Record<string, unknown>): UserPreferences {
@@ -170,7 +178,6 @@ export function mapDocToUserProfile(
     accountStatus: hasStatusField ? accountStatus : 'pending',
     licenseType: hasStatusField ? licenseType : 'none',
     licenseStatus: hasStatusField ? licenseStatus : 'inactive',
-    maxDevices: typeof data.maxDevices === 'number' ? data.maxDevices : 2,
     reviewedAt: timestampToIso(data.reviewedAt) ?? null,
     reviewedBy: String(data.reviewedBy || ''),
     reviewNote: String(data.reviewNote || ''),
@@ -234,7 +241,6 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
           accountStatus: 'pending',
           licenseType: 'none',
           licenseStatus: 'inactive',
-          maxDevices: 2,
           reviewedAt: null,
           reviewedBy: '',
           reviewNote: '',
@@ -280,7 +286,6 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
     accountStatus: 'pending',
     licenseType: 'none',
     licenseStatus: 'inactive',
-    maxDevices: 2,
     reviewedAt: null,
     reviewedBy: '',
     reviewNote: '',
@@ -300,7 +305,6 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
       accountStatus: 'pending',
       licenseType: 'none',
       licenseStatus: 'inactive',
-      maxDevices: 2,
       reviewedAt: null,
       reviewedBy: '',
       reviewNote: '',
@@ -394,122 +398,205 @@ function isSessionLikelyStaleForDelete(user: User): boolean {
   return Date.now() - lastSignInMs > RECENT_LOGIN_WINDOW_MS;
 }
 
+export interface AccountDeletionPipelineDeps {
+  uid: string;
+  shouldDeleteCloudData: boolean;
+  reauthenticateFirst: () => Promise<void>;
+  deleteCloudCollectionsAndProfile: () => Promise<void>;
+  deleteStorageFiles: () => Promise<void>;
+  deleteAuthAccount: () => Promise<void>;
+  clearLocalData: () => Promise<void>;
+  signOutAfterDelete: () => Promise<void>;
+}
+
 /**
- * Deletes all user data from Firestore in server-verified client batches, clears all local
- * storage (including uploaded hero banners, drafts, offline cache, onboarding flags, and
- * calendar planner boxes), re-authenticates if the session is stale, deletes the Firebase Auth
- * account itself, and signs out cleanly.
+ * Deterministic, fail-closed account deletion pipeline:
+ * 1. Cancel local timers / require online state.
+ * 2. Re-authenticate upfront if session is stale.
+ * 3. Delete all Firestore collections & profile on server (throws on permission-denied / partial failure).
+ * 4. Delete user Storage files if present.
+ * 5. Only AFTER cloud deletion succeeds, delete Firebase Auth account.
+ * 6. Only AFTER all remote deletions succeed, wipe localStorage, sessionStorage, IndexedDB & CacheStorage and sign out.
+ */
+export async function executeAccountDeletionPipeline(
+  deps: AccountDeletionPipelineDeps
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const offlineErr = new Error('client is offline') as Error & { code: string };
+    offlineErr.code = 'unavailable';
+    throw offlineErr;
+  }
+
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent('mindra:before-account-delete', { detail: { uid: deps.uid } })
+    );
+  }
+
+  await deps.reauthenticateFirst();
+
+  if (deps.shouldDeleteCloudData) {
+    await deps.deleteCloudCollectionsAndProfile();
+  }
+
+  await deps.deleteStorageFiles();
+  await deps.deleteAuthAccount();
+  await deps.clearLocalData();
+  await deps.signOutAfterDelete();
+}
+
+const USER_DATA_SUBCOLLECTIONS = [
+  'habitEntries',
+  'habits',
+  'notes',
+  'dailyMetrics',
+  'monthlyGoals',
+  'appState',
+] as const;
+
+async function deleteAllUserCloudDataFromServer(uid: string): Promise<void> {
+  if (!db) {
+    throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  }
+  const database = db;
+  await ensureFirestoreOnline();
+
+  // Delete subcollection documents in server-verified 400-doc chunks with no upper cap starvation
+  for (const colName of USER_DATA_SUBCOLLECTIONS) {
+    const colPath = `users/${uid}/${colName}`;
+    try {
+      const colQuery = query(
+        collection(database, 'users', uid, colName),
+        where('userId', '==', uid),
+        limit(400)
+      );
+      let completed = false;
+      for (let pass = 0; pass < 500; pass += 1) {
+        const snap = await getDocsFromServer(colQuery);
+        if (snap.empty) {
+          completed = true;
+          break;
+        }
+        const batch = writeBatch(database);
+        for (const d of snap.docs) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+      }
+      if (!completed) {
+        throw new Error(`Incomplete deletion for ${colPath}`);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, colPath);
+    }
+  }
+
+  // Delete devices + /users/{uid} atomically (or chunk remaining devices after /users/{uid} if > 499)
+  const userPath = `users/${uid}`;
+  const userRef = doc(database, 'users', uid);
+  try {
+    const devicesQuery = query(
+      collection(database, 'users', uid, 'devices'),
+      where('userId', '==', uid),
+      limit(499)
+    );
+
+    const firstDevicesSnap = await getDocsFromServer(devicesQuery);
+    const atomicBatch = writeBatch(database);
+    for (const d of firstDevicesSnap.docs) {
+      atomicBatch.delete(d.ref);
+    }
+    atomicBatch.delete(userRef);
+    await atomicBatch.commit();
+
+    // If > 499 device docs existed, clean up any remaining device records after /users/{uid} is gone
+    let devicesCleared = firstDevicesSnap.size < 499;
+    if (!devicesCleared) {
+      for (let pass = 0; pass < 200; pass += 1) {
+        const nextSnap = await getDocsFromServer(devicesQuery);
+        if (nextSnap.empty) {
+          devicesCleared = true;
+          break;
+        }
+        const extraBatch = writeBatch(database);
+        for (const d of nextSnap.docs) {
+          extraBatch.delete(d.ref);
+        }
+        await extraBatch.commit();
+      }
+      if (!devicesCleared) {
+        throw new Error(`Incomplete deletion for users/${uid}/devices`);
+      }
+    }
+
+    // Verify /users/{uid} is deleted on server before touching Firebase Auth
+    const verifySnap = await getDocFromServer(userRef);
+    if (verifySnap.exists()) {
+      throw new Error(`Cloud profile users/${uid} still exists after deletion`);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, userPath);
+  }
+}
+
+/**
+ * Deletes all user data from Firestore in server-verified client batches, removes any user
+ * Storage files, deletes the Firebase Auth account ONLY after cloud deletion succeeds, and
+ * wipes all browser storage (localStorage, sessionStorage, IndexedDB, CacheStorage).
  */
 export async function deleteUserAccountAndData(user: User, password?: string): Promise<void> {
   let activeUser = auth?.currentUser ?? user;
   const hasPassword = activeUser.providerData.some((p) => p.providerId === 'password');
   const hasGoogle = activeUser.providerData.some((p) => p.providerId === 'google.com');
-
-  if (password && hasPassword && activeUser.email) {
-    const credential = EmailAuthProvider.credential(activeUser.email, password);
-    const res = await reauthenticateWithCredential(activeUser, credential);
-    activeUser = res.user;
-  } else if (hasPassword && !hasGoogle && isSessionLikelyStaleForDelete(activeUser)) {
-    const err = new Error('auth/requires-recent-login') as Error & { code: string };
-    err.code = 'auth/requires-recent-login';
-    throw err;
-  } else if (hasGoogle && googleProvider && isSessionLikelyStaleForDelete(activeUser)) {
-    const res = await reauthenticateWithPopup(activeUser, googleProvider);
-    activeUser = res.user;
-  }
-
   const uid = activeUser.uid;
 
-  if (db && activeUser.emailVerified) {
-    await ensureFirestoreOnline();
-    const subcollections = [
-      'habitEntries',
-      'habits',
-      'notes',
-      'dailyMetrics',
-      'monthlyGoals',
-      'appState',
-    ] as const;
-
-    for (const colName of subcollections) {
-      const colPath = `users/${uid}/${colName}`;
+  await executeAccountDeletionPipeline({
+    uid,
+    shouldDeleteCloudData: Boolean(db && activeUser.emailVerified),
+    reauthenticateFirst: async () => {
+      if (password && hasPassword && activeUser.email) {
+        const credential = EmailAuthProvider.credential(activeUser.email, password);
+        const res = await reauthenticateWithCredential(activeUser, credential);
+        activeUser = res.user;
+      } else if (hasPassword && !hasGoogle && isSessionLikelyStaleForDelete(activeUser)) {
+        const err = new Error('auth/requires-recent-login') as Error & { code: string };
+        err.code = 'auth/requires-recent-login';
+        throw err;
+      } else if (hasGoogle && googleProvider && isSessionLikelyStaleForDelete(activeUser)) {
+        const res = await reauthenticateWithPopup(activeUser, googleProvider);
+        activeUser = res.user;
+      }
+    },
+    deleteCloudCollectionsAndProfile: () => deleteAllUserCloudDataFromServer(uid),
+    deleteStorageFiles: () => deleteUserStorageFiles(uid, activeUser.photoURL),
+    deleteAuthAccount: async () => {
       try {
-        const q = query(collection(db, 'users', uid, colName), where('userId', '==', uid));
-        for (let pass = 0; pass < 20; pass += 1) {
-          let snap;
-          try {
-            snap = await getDocsFromServer(q);
-          } catch (serverErr) {
-            if (!isOfflineOrUnavailableError(serverErr)) throw serverErr;
-            snap = await getDocs(q);
-          }
-          if (snap.empty) break;
-          const docs = snap.docs;
-          for (let i = 0; i < docs.length; i += 400) {
-            const batch = writeBatch(db);
-            const chunk = docs.slice(i, i + 400);
-            for (const d of chunk) {
-              batch.delete(d.ref);
-            }
-            await batch.commit();
-          }
-        }
+        await deleteUser(activeUser);
       } catch (error) {
-        const code = getAuthErrorCode(error).toLowerCase();
-        if (code !== 'not-found' && !code.includes('permission-denied')) {
-          handleFirestoreError(error, OperationType.DELETE, colPath);
+        const code = getAuthErrorCode(error);
+        if (code === 'auth/requires-recent-login' && hasGoogle && googleProvider) {
+          const res = await reauthenticateWithPopup(activeUser, googleProvider);
+          activeUser = res.user;
+          await deleteUser(activeUser);
+        } else {
+          throw error;
         }
       }
-    }
-
-    try {
-      const devicesQuery = query(
-        collection(db, 'users', uid, 'devices'),
-        where('userId', '==', uid)
-      );
-      let devicesSnap;
-      try {
-        devicesSnap = await getDocsFromServer(devicesQuery);
-      } catch (serverErr) {
-        if (!isOfflineOrUnavailableError(serverErr)) throw serverErr;
-        devicesSnap = await getDocs(devicesQuery);
+    },
+    clearLocalData: async () => {
+      clearUserLocalStore(uid);
+      clearCalendarPlannerStore(uid);
+      clearTourSeenOnce(uid);
+      clearAllMindraBrowserData();
+      setActiveStorageUid(null);
+      await clearMindraIndexedDbAndCaches();
+    },
+    signOutAfterDelete: async () => {
+      if (auth) {
+        await signOut(auth).catch(() => {
+          // User already deleted on server; ignore redundant local signOut errors
+        });
       }
-      const userDeleteBatch = writeBatch(db);
-      for (const d of devicesSnap.docs) {
-        userDeleteBatch.delete(d.ref);
-      }
-      userDeleteBatch.delete(doc(db, 'users', uid));
-      await userDeleteBatch.commit();
-    } catch (error) {
-      const code = getAuthErrorCode(error).toLowerCase();
-      if (code !== 'not-found' && !code.includes('permission-denied')) {
-        handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
-      }
-    }
-  }
-
-  try {
-    await deleteUser(activeUser);
-  } catch (error) {
-    const code = getAuthErrorCode(error);
-    if (code === 'auth/requires-recent-login' && hasGoogle && googleProvider) {
-      const res = await reauthenticateWithPopup(activeUser, googleProvider);
-      activeUser = res.user;
-      await deleteUser(activeUser);
-    } else {
-      throw error;
-    }
-  }
-
-  clearUserLocalStore(uid);
-  clearCalendarPlannerStore(uid);
-  clearTourSeenOnce(uid);
-  clearAllMindraBrowserData();
-  setActiveStorageUid(null);
-
-  if (auth) {
-    await signOut(auth).catch(() => {
-      // User already deleted on server; ignore redundant local signOut errors
-    });
-  }
+    },
+  });
 }

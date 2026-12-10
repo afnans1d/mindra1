@@ -31,7 +31,6 @@ export interface UserProfile {
   accountStatus: AccountStatus;
   licenseType: LicenseType;
   licenseStatus: LicenseStatus;
-  maxDevices: number;
   reviewedAt?: string | null;
   reviewedBy?: string;
   reviewNote?: string;

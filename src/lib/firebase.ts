@@ -7,6 +7,14 @@ import {
   initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
+import {
+  deleteObject,
+  getStorage,
+  listAll,
+  ref as storageRef,
+  type FirebaseStorage,
+  type StorageReference,
+} from 'firebase/storage';
 interface FirebaseAppletConfigFile {
   apiKey?: string;
   authDomain?: string;
@@ -64,6 +72,7 @@ export const firebaseProjectId = firebaseConfig.projectId;
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let storageInstance: FirebaseStorage | null = null;
 let googleProviderInstance: GoogleAuthProvider | null = null;
 
 function createFirestoreInstance(app: FirebaseApp, databaseId: string): Firestore {
@@ -80,6 +89,13 @@ if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   authInstance = getAuth(appInstance);
   dbInstance = createFirestoreInstance(appInstance, firebaseConfig.firestoreDatabaseId);
+  if (firebaseConfig.storageBucket) {
+    try {
+      storageInstance = getStorage(appInstance);
+    } catch {
+      storageInstance = null;
+    }
+  }
 
   googleProviderInstance = new GoogleAuthProvider();
   googleProviderInstance.setCustomParameters({ prompt: 'select_account' });
@@ -88,7 +104,74 @@ if (isFirebaseConfigured) {
 export const app = appInstance;
 export const auth = authInstance;
 export const db = dbInstance;
+export const storage = storageInstance;
 export const googleProvider = googleProviderInstance;
+
+async function deleteStoragePrefixRecursive(folderRef: StorageReference): Promise<void> {
+  let listing;
+  try {
+    listing = await listAll(folderRef);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '').toLowerCase()
+        : '';
+    // App uses Firestore base64 for banners; if Storage bucket/rules are unprovisioned or prefix absent, treat as empty.
+    if (
+      code.includes('object-not-found') ||
+      code.includes('bucket-not-found') ||
+      code.includes('unauthorized') ||
+      code.includes('unauthenticated') ||
+      code.includes('invalid-url')
+    ) {
+      return;
+    }
+    throw err;
+  }
+
+  await Promise.all(
+    listing.items.map(async (itemRef) => {
+      try {
+        await deleteObject(itemRef);
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '').toLowerCase()
+            : '';
+        if (!code.includes('object-not-found')) {
+          throw err;
+        }
+      }
+    })
+  );
+
+  for (const subPrefix of listing.prefixes) {
+    await deleteStoragePrefixRecursive(subPrefix);
+  }
+}
+
+export async function deleteUserStorageFiles(uid: string, photoUrl?: string | null): Promise<void> {
+  if (!storageInstance || !uid) return;
+  await deleteStoragePrefixRecursive(storageRef(storageInstance, `users/${uid}`));
+
+  if (
+    photoUrl &&
+    (photoUrl.includes('firebasestorage.googleapis.com') || photoUrl.startsWith('gs://')) &&
+    (photoUrl.includes(`/users/${uid}`) || photoUrl.includes(`users%2F${uid}`))
+  ) {
+    try {
+      await deleteObject(storageRef(storageInstance, photoUrl));
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '').toLowerCase()
+          : '';
+      if (!code.includes('object-not-found')) {
+        throw err;
+      }
+    }
+  }
+}
 
 /**
  * Firestore starts with networking enabled and disableNetwork() is never invoked.

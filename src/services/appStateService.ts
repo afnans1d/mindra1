@@ -1,6 +1,7 @@
 import {
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -26,6 +27,19 @@ import {
   type StoredHeroBanner,
 } from '../lib/headerMedia';
 import type { CalendarDisplayMode } from '../lib/hijriCalendar';
+
+function isOfflineOrUnavailableError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : '';
+  return (
+    code.includes('unavailable') ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable')
+  );
+}
 
 function normalizeHeroBanner(data: DocumentData | undefined): StoredHeroBanner {
   if (!data) return { mode: 'default' };
@@ -133,8 +147,15 @@ export async function fetchHeroBannerCloud(uid: string): Promise<{
 }> {
   if (!db) return { exists: false, banner: { mode: 'default' } };
   const path = `users/${uid}/appState/heroBanner`;
+  const ref = doc(db, 'users', uid, 'appState', 'heroBanner');
   try {
-    const snap = await getDoc(doc(db, 'users', uid, 'appState', 'heroBanner'));
+    let snap;
+    try {
+      snap = await getDocFromServer(ref);
+    } catch (serverErr) {
+      if (!isOfflineOrUnavailableError(serverErr)) throw serverErr;
+      snap = await getDoc(ref);
+    }
     if (!snap.exists()) return { exists: false, banner: { mode: 'default' } };
     return { exists: true, banner: normalizeHeroBanner(snap.data()) };
   } catch (error) {
@@ -144,7 +165,12 @@ export async function fetchHeroBannerCloud(uid: string): Promise<{
 
 export function subscribeHeroBannerCloud(
   uid: string,
-  onData: (result: { exists: boolean; banner: StoredHeroBanner }) => void,
+  onData: (result: {
+    exists: boolean;
+    banner: StoredHeroBanner;
+    fromCache: boolean;
+    hasPendingWrites: boolean;
+  }) => void,
   onError?: (error: unknown) => void
 ): () => void {
   if (!db) return () => {};
@@ -153,12 +179,19 @@ export function subscribeHeroBannerCloud(
     ref,
     (snap) => {
       if (!snap.exists()) {
-        onData({ exists: false, banner: { mode: 'default' } });
+        onData({
+          exists: false,
+          banner: { mode: 'default' },
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        });
         return;
       }
       onData({
         exists: true,
         banner: normalizeHeroBanner(snap.data({ serverTimestamps: 'estimate' })),
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
       });
     },
     (error) => {
@@ -211,8 +244,15 @@ export async function fetchCalendarPlannerCloud(uid: string): Promise<{
     };
   }
   const path = `users/${uid}/appState/calendarPlanner`;
+  const ref = doc(db, 'users', uid, 'appState', 'calendarPlanner');
   try {
-    const snap = await getDoc(doc(db, 'users', uid, 'appState', 'calendarPlanner'));
+    let snap;
+    try {
+      snap = await getDocFromServer(ref);
+    } catch (serverErr) {
+      if (!isOfflineOrUnavailableError(serverErr)) throw serverErr;
+      snap = await getDoc(ref);
+    }
     if (!snap.exists()) {
       return {
         exists: false,
@@ -233,6 +273,8 @@ export function subscribeCalendarPlannerCloud(
     exists: boolean;
     store: CalendarPlannerStore;
     clientUpdatedAt: number;
+    fromCache: boolean;
+    hasPendingWrites: boolean;
   }) => void,
   onError?: (error: unknown) => void
 ): () => void {
@@ -246,11 +288,18 @@ export function subscribeCalendarPlannerCloud(
           exists: false,
           store: { mode: 'both', days: {}, months: {} },
           clientUpdatedAt: 0,
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
         });
         return;
       }
       const parsed = parseCalendarPlannerDoc(snap.data({ serverTimestamps: 'estimate' }));
-      onData({ exists: true, ...parsed });
+      onData({
+        exists: true,
+        ...parsed,
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      });
     },
     (error) => {
       onError?.(error);

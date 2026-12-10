@@ -118,7 +118,6 @@ function isValidUserProfile(data: DocRecord, userId: string): boolean {
       'accountStatus',
       'licenseType',
       'licenseStatus',
-      'maxDevices',
       'reviewedBy',
       'reviewNote',
       'createdAt',
@@ -151,10 +150,11 @@ function isValidUserProfile(data: DocRecord, userId: string): boolean {
     ['pending', 'approved', 'rejected', 'suspended'].includes(String(data.accountStatus)) &&
     ['none', 'lifetime'].includes(String(data.licenseType)) &&
     ['inactive', 'active', 'revoked'].includes(String(data.licenseStatus)) &&
-    typeof data.maxDevices === 'number' &&
-    Number.isInteger(data.maxDevices) &&
-    data.maxDevices >= 1 &&
-    data.maxDevices <= 999 &&
+    (!('maxDevices' in data) ||
+      (typeof data.maxDevices === 'number' &&
+        Number.isInteger(data.maxDevices) &&
+        data.maxDevices >= 1 &&
+        data.maxDevices <= 999)) &&
     (!('reviewedAt' in data) || data.reviewedAt === null || data.reviewedAt === SERVER_TIME || typeof data.reviewedAt === 'number') &&
     typeof data.reviewedBy === 'string' &&
     data.reviewedBy.length <= 254 &&
@@ -196,7 +196,7 @@ function evalUserCreate(auth: AuthToken | null, userId: string, incoming: DocRec
     incoming.accountStatus === 'pending' &&
     incoming.licenseType === 'none' &&
     incoming.licenseStatus === 'inactive' &&
-    incoming.maxDevices === 2 &&
+    !('maxDevices' in incoming) &&
     (!('reviewedAt' in incoming) || incoming.reviewedAt === null) &&
     incoming.reviewedBy === '' &&
     incoming.reviewNote === '' &&
@@ -251,7 +251,7 @@ function evalUserUpdate(
         incoming.accountStatus === 'pending' &&
         incoming.licenseType === 'none' &&
         incoming.licenseStatus === 'inactive' &&
-        incoming.maxDevices === 2 &&
+        (!('maxDevices' in incoming) || incoming.maxDevices === 2) &&
         (!('reviewedAt' in incoming) || incoming.reviewedAt === null) &&
         incoming.reviewedBy === '' &&
         incoming.reviewNote === '')) &&
@@ -273,7 +273,6 @@ function evalUserUpdate(
     'accountStatus' in existing &&
     'licenseType' in existing &&
     'licenseStatus' in existing &&
-    'maxDevices' in existing &&
     'reviewedBy' in existing &&
     'reviewNote' in existing &&
     (isAdmin(auth) ||
@@ -283,7 +282,8 @@ function evalUserUpdate(
     incoming.accountStatus === existing.accountStatus &&
     incoming.licenseType === existing.licenseType &&
     incoming.licenseStatus === existing.licenseStatus &&
-    incoming.maxDevices === existing.maxDevices &&
+    ((!('maxDevices' in existing) && !('maxDevices' in incoming)) ||
+      ('maxDevices' in existing && 'maxDevices' in incoming && incoming.maxDevices === existing.maxDevices)) &&
     incoming.reviewedBy === existing.reviewedBy &&
     incoming.reviewNote === existing.reviewNote &&
     ((!('reviewedAt' in existing) && (!('reviewedAt' in incoming) || incoming.reviewedAt === null)) ||
@@ -368,7 +368,9 @@ function evalDeviceDelete(
   return (
     isValidId(userId) &&
     isValidId(slotId) &&
-    (isAdmin(auth) || (hasAppAccess(db, auth, userId) && atomicUserDeleted))
+    (isAdmin(auth) ||
+      (hasAppAccess(db, auth, userId) && atomicUserDeleted) ||
+      (isVerifiedOwner(auth, userId) && !db.users.has(userId)))
   );
 }
 
@@ -438,7 +440,7 @@ describe('Firestore Security Rules Simulation (8 required scenarios)', () => {
     const db = createEmptyDb();
     const newUser: AuthToken = { uid: 'u_new', email: 'new@example.com', email_verified: true };
 
-    // Valid signup create
+    // Valid signup create (without maxDevices)
     const validCreate: DocRecord = {
       uid: 'u_new',
       displayName: 'مستخدم جديد',
@@ -448,7 +450,6 @@ describe('Firestore Security Rules Simulation (8 required scenarios)', () => {
       accountStatus: 'pending',
       licenseType: 'none',
       licenseStatus: 'inactive',
-      maxDevices: 2,
       reviewedAt: null,
       reviewedBy: '',
       reviewNote: '',
@@ -456,6 +457,7 @@ describe('Firestore Security Rules Simulation (8 required scenarios)', () => {
       updatedAt: SERVER_TIME,
     };
     expect(evalUserCreate(newUser, 'u_new', validCreate)).toBe(true);
+    expect(evalUserCreate(newUser, 'u_new', { ...validCreate, maxDevices: 2 })).toBe(false);
     db.users.set('u_new', validCreate);
 
     // Self-approve on create blocked

@@ -236,6 +236,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (liveProfile) => {
         if (activeUidRef.current !== user.uid) return;
         setProfile(liveProfile);
+        applyProfileVisualPrefs(liveProfile);
 
         if (hasFullAppAccess(user, liveProfile)) {
           if (verifiedUidRef.current !== user.uid) {
@@ -260,7 +261,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       unsubscribe();
     };
-  }, [clearLocalSessionState, runDeviceVerification, user]);
+  }, [applyProfileVisualPrefs, clearLocalSessionState, runDeviceVerification, user]);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;

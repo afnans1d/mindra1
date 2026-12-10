@@ -28,6 +28,7 @@ import {
   clearAllMindraBrowserData,
   clearAllTourSeenFlags,
   clearAllUserStores,
+  clearMindraIndexedDbAndCaches,
   clearUserLocalStore,
   hasSeenTourOnce,
   markTourSeenOnce,
@@ -36,7 +37,11 @@ import {
   writeUserStore,
 } from '../sync/offlineStore';
 import type { User } from 'firebase/auth';
-import { mapDocToUserProfile } from '../../services/authService';
+import { resolveCloudAppStateSnapshot } from '../../contexts/MindraDataContext';
+import {
+  executeAccountDeletionPipeline,
+  mapDocToUserProfile,
+} from '../../services/authService';
 import { buildMissingLegacyUserFieldsPatch } from '../../services/legacyProfileHelper';
 import type { MonthlyGoal } from '../../types/goals';
 import type { Habit, HabitEntry } from '../../types/habit';
@@ -620,7 +625,7 @@ describe('licensing, waiting access gate, legacy migration, and freeze preservat
     expect(mapped.accountStatus).toBe('pending');
     expect(mapped.licenseType).toBe('none');
     expect(mapped.licenseStatus).toBe('inactive');
-    expect(mapped.maxDevices).toBe(2);
+    expect('maxDevices' in mapped).toBe(false);
     expect(mapped.isLegacyUnmigrated).toBe(true);
     expect(isProfileApprovedAndLicensed(mapped)).toBe(false);
   });
@@ -816,6 +821,316 @@ describe('licensing, waiting access gate, legacy migration, and freeze preservat
     expect(statusPageSrc).not.toContain('reviewNote');
     expect(statusPageSrc).not.toContain('deviceVerification.slots');
     expect(statusPageSrc).not.toContain('Admin-managed');
+    expect(statusPageSrc).not.toContain('limit_reached');
+  });
+
+  it('prevents cross-account cache bleed when switching accounts or creating a new account on the same device', () => {
+    const memoryStorage = new Map<string, string>();
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          get length() {
+            return memoryStorage.size;
+          },
+          key(i: number) {
+            return Array.from(memoryStorage.keys())[i] ?? null;
+          },
+          getItem(k: string) {
+            return memoryStorage.get(k) ?? null;
+          },
+          setItem(k: string, v: string) {
+            memoryStorage.set(k, v);
+          },
+          removeItem(k: string) {
+            memoryStorage.delete(k);
+          },
+        },
+      },
+      configurable: true,
+    });
+
+    // Previous account left cached banner, habits, calendar & orphan keys
+    writeUserStore('uid_prev_1', 'hero_banner_v1', { mode: 'custom', dataUrl: 'data:image/jpeg;base64,OLD' });
+    writeUserStore('uid_prev_1', 'cache_habits', [{ id: 'h_old', title: 'عادة قديمة' }]);
+    saveCalendarPlannerStore('uid_prev_1', {
+      mode: 'both',
+      days: { '2026-12-09': { text: 'خطة حساب آخر', stickers: [], strokes: [], updatedAt: 1 } },
+      months: {},
+    });
+    writeUserStore('uid_orphan_2', 'hero_banner_v1', { mode: 'custom', dataUrl: 'data:image/jpeg;base64,ORPHAN' });
+
+    // New account signs in on same browser
+    setActiveStorageUid('uid_brand_new');
+
+    expect(readUserStore('uid_prev_1', 'cache_habits', [])).toHaveLength(0);
+    expect(readUserStore('uid_prev_1', 'hero_banner_v1', null)).toBeNull();
+    expect(readUserStore('uid_orphan_2', 'hero_banner_v1', null)).toBeNull();
+    expect(loadCalendarPlannerStore('uid_prev_1').days).toEqual({});
+    expect(readUserStore('uid_brand_new', 'hero_banner_v1', { mode: 'default' })).toEqual({
+      mode: 'default',
+    });
+  });
+
+  it('resolves missing Firestore Hero Banner to light-gray default without auto-uploading or restoring stale local banner', () => {
+    // Missing in Firestore & confirmed from server -> must reset to default placeholder
+    expect(
+      resolveCloudAppStateSnapshot({
+        exists: false,
+        fromCache: false,
+        hasPendingWrites: false,
+        hasPendingMutation: false,
+        inFlightSaveCount: 0,
+      })
+    ).toBe('reset_to_default');
+
+    // Missing only in cold cache while waiting for server -> ignore until server confirms
+    expect(
+      resolveCloudAppStateSnapshot({
+        exists: false,
+        fromCache: true,
+        hasPendingWrites: false,
+        hasPendingMutation: false,
+        inFlightSaveCount: 0,
+      })
+    ).toBe('ignore');
+
+    // Remote banner from another device (even with older client clock) applies cleanly when no local save is pending
+    expect(
+      resolveCloudAppStateSnapshot({
+        exists: true,
+        fromCache: false,
+        hasPendingWrites: false,
+        hasPendingMutation: false,
+        inFlightSaveCount: 0,
+      })
+    ).toBe('apply');
+
+    // Pending offline mutation or active in-flight save protects local optimistic state
+    expect(
+      resolveCloudAppStateSnapshot({
+        exists: true,
+        fromCache: false,
+        hasPendingWrites: false,
+        hasPendingMutation: true,
+        inFlightSaveCount: 0,
+      })
+    ).toBe('ignore');
+    expect(
+      resolveCloudAppStateSnapshot({
+        exists: false,
+        fromCache: false,
+        hasPendingWrites: false,
+        hasPendingMutation: false,
+        inFlightSaveCount: 1,
+      })
+    ).toBe('ignore');
+  });
+
+  it('aborts account deletion BEFORE Firebase Auth deletion or local wipe if Firestore deletion fails (e.g. permission-denied)', async () => {
+    const calls: string[] = [];
+    const dispatchedEvents: string[] = [];
+    const memoryStorage = new Map<string, string>([
+      ['mindra:v1:user:u_fail:cache_habits', '[{"id":"h1"}]'],
+    ]);
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        dispatchEvent(ev: { type?: string }) {
+          if (ev?.type) dispatchedEvents.push(ev.type);
+          return true;
+        },
+        localStorage: {
+          get length() {
+            return memoryStorage.size;
+          },
+          key(i: number) {
+            return Array.from(memoryStorage.keys())[i] ?? null;
+          },
+          getItem(k: string) {
+            return memoryStorage.get(k) ?? null;
+          },
+          setItem(k: string, v: string) {
+            memoryStorage.set(k, v);
+          },
+          removeItem(k: string) {
+            memoryStorage.delete(k);
+          },
+        },
+      },
+      configurable: true,
+    });
+
+    await expect(
+      executeAccountDeletionPipeline({
+        uid: 'u_fail',
+        shouldDeleteCloudData: true,
+        reauthenticateFirst: async () => {
+          calls.push('reauth');
+        },
+        deleteCloudCollectionsAndProfile: async () => {
+          calls.push('deleteCloud');
+          const err = new Error('Missing or insufficient permissions.') as Error & { code: string };
+          err.code = 'permission-denied';
+          throw err;
+        },
+        deleteStorageFiles: async () => {
+          calls.push('deleteStorage');
+        },
+        deleteAuthAccount: async () => {
+          calls.push('deleteAuth');
+        },
+        clearLocalData: async () => {
+          calls.push('clearLocal');
+        },
+        signOutAfterDelete: async () => {
+          calls.push('signOut');
+        },
+      })
+    ).rejects.toThrow('Missing or insufficient permissions.');
+
+    expect(dispatchedEvents).toEqual(['mindra:before-account-delete']);
+    expect(calls).toEqual(['reauth', 'deleteCloud']);
+    expect(calls).not.toContain('deleteAuth');
+    expect(calls).not.toContain('clearLocal');
+    expect(calls).not.toContain('signOut');
+    expect(memoryStorage.has('mindra:v1:user:u_fail:cache_habits')).toBe(true);
+  });
+
+  it('deletes cloud data, storage, Firebase Auth, LocalStorage, SessionStorage, IndexedDB, and CacheStorage in strict order on success', async () => {
+    const calls: string[] = [];
+    const deletedIndexedDbs: string[] = [];
+    const deletedCaches: string[] = [];
+    const memoryStorage = new Map<string, string>([
+      ['mindra:v1:active_uid', 'u_del'],
+      ['mindra:v1:user:u_del:hero_banner_v1', '{"mode":"custom"}'],
+      ['mindra:device_id:v1', 'dev_12345678'],
+      ['mindra_theme', 'dark'],
+    ]);
+    const sessionMap = new Map<string, string>([['temp_draft', 'abc']]);
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        dispatchEvent() {
+          return true;
+        },
+        localStorage: {
+          get length() {
+            return memoryStorage.size;
+          },
+          key(i: number) {
+            return Array.from(memoryStorage.keys())[i] ?? null;
+          },
+          getItem(k: string) {
+            return memoryStorage.get(k) ?? null;
+          },
+          setItem(k: string, v: string) {
+            memoryStorage.set(k, v);
+          },
+          removeItem(k: string) {
+            memoryStorage.delete(k);
+          },
+        },
+        sessionStorage: {
+          clear() {
+            sessionMap.clear();
+          },
+        },
+      },
+      configurable: true,
+    });
+
+    Object.defineProperty(globalThis, 'indexedDB', {
+      value: {
+        async databases() {
+          return [{ name: 'mindra_offline_db' }, { name: 'firebaseLocalStorageDb' }, { name: 'unrelated_app_db' }];
+        },
+        deleteDatabase(name: string) {
+          deletedIndexedDbs.push(name);
+          const req: Record<string, unknown> = {};
+          queueMicrotask(() => {
+            if (typeof req.onsuccess === 'function') (req.onsuccess as () => void)();
+          });
+          return req;
+        },
+      },
+      configurable: true,
+    });
+
+    Object.defineProperty(globalThis, 'caches', {
+      value: {
+        async keys() {
+          return ['mindra-precache-v1', 'workbox-runtime-v1', 'other-site-cache'];
+        },
+        async delete(key: string) {
+          deletedCaches.push(key);
+          return true;
+        },
+      },
+      configurable: true,
+    });
+
+    await executeAccountDeletionPipeline({
+      uid: 'u_del',
+      shouldDeleteCloudData: true,
+      reauthenticateFirst: async () => {
+        calls.push('reauth');
+      },
+      deleteCloudCollectionsAndProfile: async () => {
+        calls.push('deleteCloud');
+      },
+      deleteStorageFiles: async () => {
+        calls.push('deleteStorage');
+      },
+      deleteAuthAccount: async () => {
+        calls.push('deleteAuth');
+      },
+      clearLocalData: async () => {
+        calls.push('clearLocal');
+        clearAllMindraBrowserData();
+        setActiveStorageUid(null);
+        await clearMindraIndexedDbAndCaches();
+      },
+      signOutAfterDelete: async () => {
+        calls.push('signOut');
+      },
+    });
+
+    expect(calls).toEqual([
+      'reauth',
+      'deleteCloud',
+      'deleteStorage',
+      'deleteAuth',
+      'clearLocal',
+      'signOut',
+    ]);
+    expect(memoryStorage.size).toBe(0);
+    expect(sessionMap.size).toBe(0);
+    expect(deletedIndexedDbs).toEqual(['mindra_offline_db', 'firebaseLocalStorageDb']);
+    expect(deletedCaches).toEqual(['mindra-precache-v1', 'workbox-runtime-v1']);
+  });
+
+  it('keeps regression guards: no migratedLocalBannerOnce, no maxDevices on UserProfile, no ignored permission-denied in authService', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = process.cwd();
+
+    const mindraDataSrc = fs.readFileSync(
+      path.join(root, 'src/contexts/MindraDataContext.tsx'),
+      'utf8'
+    );
+    const authSvcSrc = fs.readFileSync(path.join(root, 'src/services/authService.ts'), 'utf8');
+    const userTypesSrc = fs.readFileSync(path.join(root, 'src/types/user.ts'), 'utf8');
+    const deviceSvcSrc = fs.readFileSync(
+      path.join(root, 'src/services/licenseDeviceService.ts'),
+      'utf8'
+    );
+
+    expect(mindraDataSrc).not.toContain('migratedLocalBannerOnce');
+    expect(mindraDataSrc).not.toContain('migratedLocalCalendarOnce');
+    expect(authSvcSrc).not.toContain('!code.includes(\'permission-denied\')');
+    expect(authSvcSrc).not.toContain('maxDevices');
+    expect(userTypesSrc).not.toContain('maxDevices');
+    expect(deviceSvcSrc).not.toContain('limit_reached');
   });
 });
 

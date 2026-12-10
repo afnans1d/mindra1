@@ -19,7 +19,6 @@ export type DeviceAuthState =
   | 'idle'
   | 'checking'
   | 'authorized'
-  | 'limit_reached'
   | 'offline_unverified'
   | 'error';
 

@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -331,21 +332,53 @@ export async function upsertHabitEntry(
   const path = `users/${uid}/habitEntries/${entryId}`;
   const ref = doc(db, 'users', uid, 'habitEntries', entryId);
 
+  const setPayload = {
+    userId: uid,
+    habitId,
+    dateKey,
+    status,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const updatePayload = {
+    status,
+    updatedAt: serverTimestamp(),
+  };
+
   try {
     if (alreadyExists) {
-      await updateDoc(ref, {
-        status,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, updatePayload);
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '').toLowerCase()
+            : '';
+        if (code.includes('not-found')) {
+          await setDoc(ref, setPayload);
+        } else {
+          throw err;
+        }
+      }
     } else {
-      await setDoc(ref, {
-        userId: uid,
-        habitId,
-        dateKey,
-        status,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(ref, setPayload);
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '').toLowerCase()
+            : '';
+        if (code.includes('permission-denied')) {
+          const serverSnap = await getDocFromServer(ref);
+          if (serverSnap.exists()) {
+            await updateDoc(ref, updatePayload);
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(

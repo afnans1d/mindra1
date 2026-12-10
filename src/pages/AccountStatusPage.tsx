@@ -103,19 +103,6 @@ export const AccountStatusPage: React.FC = () => {
       'يتم الآن التحقق من حالة حسابك لفتح مساحتك في MINDRA.',
       'Checking your account access before opening your MINDRA space.'
     );
-  } else if (isApprovedAndLicensed && deviceState === 'limit_reached') {
-    badgeLabel = t('الوصول مقيّد', 'Access Restricted');
-    badgeStyle = {
-      backgroundColor: 'var(--pastel-amber-bg)',
-      color: 'var(--pastel-amber-fg)',
-      borderColor: 'var(--pastel-amber-border)',
-    };
-    Icon = ShieldAlert;
-    title = t('تعذر فتح الحساب من هذا المتصفح', 'Unable to open from this browser');
-    description = t(
-      'تم بلوغ الحد المسموح به للوصول إلى هذا الحساب حاليًا. تظل جميع بياناتك محفوظة دون حذف، ويمكنك استخدام متصفحك المفعّل مسبقًا.',
-      'This account has reached its allowed access limit. All of your data remains safely preserved, and you can continue using your previously activated browser.'
-    );
   } else if (isApprovedAndLicensed && deviceState === 'offline_unverified') {
     badgeLabel = t('مطلوب اتصال', 'Connection Required');
     badgeStyle = {
