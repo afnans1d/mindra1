@@ -94,6 +94,15 @@ select,
   outline-offset: 2px;
 }
 
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='button']):not([type='submit']):not([type='reset']):focus,
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='button']):not([type='submit']):not([type='reset']):focus-visible,
+textarea:focus,
+textarea:focus-visible,
+select:focus,
+select:focus-visible {
+  outline: none;
+}
+
 /* Clean Apple iOS Primary Surfaces (pure crisp white in Light, true elevated obsidian in Dark) */
 .ios-glass,
 .mindra-card {
@@ -235,6 +244,7 @@ select,
 
 /* Clean Flat Apple iOS Fields & Segmented Controls */
 .ios-input {
+  max-width: 100%;
   background-color: var(--input-bg);
   border: 1px solid var(--input-border);
   box-shadow: none;
@@ -244,7 +254,8 @@ select,
     box-shadow 160ms var(--ease-calm);
 }
 
-.ios-input:focus {
+.ios-input:focus,
+.ios-input:focus-visible {
   border-color: var(--accent-primary);
   box-shadow: 0 0 0 3px var(--accent-primary-soft);
   outline: none;

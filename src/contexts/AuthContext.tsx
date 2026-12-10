@@ -1,6 +1,5 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { isAdminIdentity } from '../lib/adminConfig';
 import { auth, isFirebaseConfigured, testFirestoreConnection } from '../lib/firebase';
 import { toArabicErrorMessage } from '../lib/firestoreError';
 import { setActiveStorageUid } from '../lib/sync/offlineStore';
@@ -33,7 +32,6 @@ interface AuthContextValue {
   isNewAccount: boolean;
   consumeNewAccountFlag: () => void;
   needsEmailVerification: boolean;
-  isAdmin: boolean;
   isApprovedAndLicensed: boolean;
   deviceVerification: DeviceVerificationResult;
   canAccessAppData: boolean;
@@ -75,6 +73,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   >(isFirebaseConfigured ? 'checking' : 'unconfigured');
 
   const deviceCheckSeqRef = useRef(0);
+  const inFlightDeviceCheckRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const verifiedUidRef = useRef<string | null>(null);
   const activeUidRef = useRef<string | null>(null);
 
@@ -104,6 +103,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const runDeviceVerification = useCallback(async (uid: string, showCheckingState = true) => {
+    if (inFlightDeviceCheckRef.current?.uid === uid) {
+      return inFlightDeviceCheckRef.current.promise;
+    }
+
     const seq = ++deviceCheckSeqRef.current;
     if (showCheckingState) {
       setDeviceVerification((prev) => ({
@@ -112,16 +115,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         errorMessage: undefined,
       }));
     }
-    const result = await verifyOrRegisterDevice(uid);
-    if (deviceCheckSeqRef.current !== seq || activeUidRef.current !== uid) {
-      return;
-    }
-    if (result.state === 'authorized') {
-      verifiedUidRef.current = uid;
-    } else {
-      verifiedUidRef.current = null;
-    }
-    setDeviceVerification(result);
+
+    const task = (async () => {
+      try {
+        const result = await verifyOrRegisterDevice(uid);
+        if (deviceCheckSeqRef.current !== seq || activeUidRef.current !== uid) {
+          return;
+        }
+        if (result.state === 'authorized') {
+          verifiedUidRef.current = uid;
+        } else {
+          verifiedUidRef.current = null;
+        }
+        setDeviceVerification(result);
+      } finally {
+        if (inFlightDeviceCheckRef.current?.uid === uid) {
+          inFlightDeviceCheckRef.current = null;
+        }
+      }
+    })();
+
+    inFlightDeviceCheckRef.current = { uid, promise: task };
+    return task;
   }, []);
 
   const hydrateUser = useCallback(
@@ -131,6 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (!firebaseUser) {
         verifiedUidRef.current = null;
+        inFlightDeviceCheckRef.current = null;
         setUser(null);
         setProfile(null);
         setIsNewAccount(false);
@@ -303,7 +319,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user]);
 
   const needsEmailVerification = Boolean(user && !user.emailVerified);
-  const isAdmin = isAdminIdentity(user);
   const isApprovedAndLicensed = isProfileApprovedAndLicensed(profile);
   const canAccessAppData = Boolean(
     user &&
@@ -321,7 +336,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isNewAccount,
         consumeNewAccountFlag,
         needsEmailVerification,
-        isAdmin,
         isApprovedAndLicensed,
         deviceVerification,
         canAccessAppData,

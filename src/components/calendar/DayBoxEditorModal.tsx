@@ -738,7 +738,7 @@ export const DayBoxEditorModal: React.FC<DayBoxEditorModalProps> = ({
                       'اكتب خطتك أو موعدك لهذا اليوم...',
                       'Write your note or plan for this day...'
                     )}
-                    className={`w-full rounded-2xl p-3 text-xs sm:text-sm resize-none leading-relaxed focus:outline-none transition ${
+                    className={`w-full min-w-0 rounded-2xl p-3 text-xs sm:text-sm resize-none leading-relaxed outline-none focus:outline-none focus-visible:outline-none transition ${
                       isDark
                         ? 'bg-[#1F1F23] text-white placeholder:text-neutral-500 ring-1 ring-white/[0.08] focus:ring-white/25'
                         : 'bg-[#FAFAFA] text-neutral-900 placeholder:text-neutral-400 ring-1 ring-black/[0.05] focus:bg-white focus:ring-neutral-900/20'
@@ -1005,10 +1005,10 @@ export const DayBoxEditorModal: React.FC<DayBoxEditorModalProps> = ({
                         'Type any emoji from keyboard...'
                       )}
                       aria-label={t('إضافة إيموجي من لوحة المفاتيح', 'Add emoji from keyboard')}
-                      className={`flex-1 min-w-0 rounded-full px-3.5 py-1.5 text-xs focus:outline-none transition disabled:opacity-40 ${
+                      className={`flex-1 min-w-0 rounded-full px-3.5 py-1.5 text-xs outline-none focus:outline-none focus-visible:outline-none transition disabled:opacity-40 ${
                         isDark
-                          ? 'bg-[#161618] text-white placeholder:text-neutral-500'
-                          : 'bg-white text-neutral-800 placeholder:text-neutral-400 shadow-[0_1px_4px_rgba(0,0,0,0.05)]'
+                          ? 'bg-[#161618] text-white placeholder:text-neutral-500 focus:ring-1 focus:ring-white/25'
+                          : 'bg-white text-neutral-800 placeholder:text-neutral-400 shadow-[0_1px_4px_rgba(0,0,0,0.05)] focus:ring-1 focus:ring-black/20'
                       }`}
                     />
                     <span

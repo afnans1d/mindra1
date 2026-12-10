@@ -210,7 +210,7 @@ export const JournalPage: React.FC<JournalPageProps> = ({ onWriteOnHome }) => {
               'Search notes and gratitude...'
             )}
             aria-label={t('ابحث في الملاحظات والامتنان', 'Search notes and gratitude')}
-            className={`w-full rounded-full ios-input py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] ${
+            className={`w-full min-w-0 rounded-full ios-input py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:outline-none ${
               isRtl ? 'pr-10 pl-4' : 'pl-10 pr-4'
             }`}
           />

@@ -72,6 +72,19 @@ function timestampToIso(value: unknown): string | undefined {
   return undefined;
 }
 
+function isOfflineOrUnavailableError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : '';
+  return (
+    code.includes('unavailable') ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable')
+  );
+}
+
 export async function signInWithGoogle(): Promise<User> {
   if (!auth || !googleProvider) {
     throw new Error('إعدادات Firebase غير مكتملة بعد.');
@@ -187,7 +200,8 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
   try {
     try {
       snap = await getDocFromServer(ref);
-    } catch {
+    } catch (serverErr) {
+      if (!isOfflineOrUnavailableError(serverErr)) throw serverErr;
       snap = await getDoc(ref);
     }
   } catch (error) {
@@ -420,7 +434,8 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
           let snap;
           try {
             snap = await getDocsFromServer(q);
-          } catch {
+          } catch (serverErr) {
+            if (!isOfflineOrUnavailableError(serverErr)) throw serverErr;
             snap = await getDocs(q);
           }
           if (snap.empty) break;
@@ -450,7 +465,8 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
       let devicesSnap;
       try {
         devicesSnap = await getDocsFromServer(devicesQuery);
-      } catch {
+      } catch (serverErr) {
+        if (!isOfflineOrUnavailableError(serverErr)) throw serverErr;
         devicesSnap = await getDocs(devicesQuery);
       }
       const userDeleteBatch = writeBatch(db);

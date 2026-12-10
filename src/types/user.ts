@@ -15,15 +15,6 @@ export type LicenseType = 'none' | 'lifetime';
 export type LicenseStatus = 'inactive' | 'active' | 'revoked';
 export type DeviceSlotId = 'slot_1' | 'slot_2';
 
-export type AdminActionType =
-  | 'approve'
-  | 'reject'
-  | 'suspend'
-  | 'reactivate'
-  | 'revoke_license'
-  | 'remove_device'
-  | 'reset_devices';
-
 export interface UserPreferences {
   theme: ThemeMode;
   locale: LocaleCode;
@@ -57,26 +48,6 @@ export interface DeviceSlot {
   userAgentShort: string;
   createdAt?: string;
   lastSeenAt?: string;
-}
-
-export interface AdminUserRecord extends UserProfile {
-  devices: DeviceSlot[];
-}
-
-export interface AdminReviewLog {
-  id: string;
-  targetUid: string;
-  targetEmail: string;
-  targetDisplayName: string;
-  action: AdminActionType;
-  previousAccountStatus: string;
-  nextAccountStatus: string;
-  previousLicenseStatus: string;
-  nextLicenseStatus: string;
-  note: string;
-  actorUid: string;
-  actorEmail: string;
-  createdAt?: string;
 }
 
 export type SyncStateStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';

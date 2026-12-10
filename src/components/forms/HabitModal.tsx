@@ -189,7 +189,7 @@ export const HabitModal: React.FC<HabitModalProps> = ({
                 'مثال: القراءة ٢٠ دقيقة أو تمرين المقاومة',
                 'e.g. Read 20 minutes or strength workout'
               )}
-              className="w-full rounded-2xl ios-input px-3.5 py-2.5 text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              className="w-full min-w-0 rounded-2xl ios-input px-3.5 py-2.5 text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:outline-none"
             />
           </div>
 

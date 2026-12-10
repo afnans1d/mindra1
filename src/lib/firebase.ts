@@ -2,7 +2,6 @@ import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import {
   doc,
-  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
@@ -91,13 +90,13 @@ export const auth = authInstance;
 export const db = dbInstance;
 export const googleProvider = googleProviderInstance;
 
+/**
+ * Firestore starts with networking enabled and disableNetwork() is never invoked.
+ * Avoiding redundant enableNetwork() calls while already online prevents Firebase SDK
+ * PersistentWriteStream race conditions (assertion c050) during queued/in-flight writes.
+ */
 export async function ensureFirestoreOnline(): Promise<void> {
-  if (!dbInstance) return;
-  try {
-    await enableNetwork(dbInstance);
-  } catch {
-    // Ignore network-enable errors; caller will handle subsequent Firestore operations.
-  }
+  return;
 }
 
 export async function testFirestoreConnection(): Promise<'online' | 'offline' | 'unconfigured'> {
@@ -134,7 +133,6 @@ export async function testFirestoreConnection(): Promise<'online' | 'offline' | 
   const firstAttempt = await checkOnce();
   if (firstAttempt === 'online') return 'online';
 
-  await ensureFirestoreOnline();
   await new Promise((resolve) => setTimeout(resolve, 900));
 
   const secondAttempt = await checkOnce();

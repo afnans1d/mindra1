@@ -747,7 +747,7 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                                   className="h-2.5 w-2.5 rounded-full shrink-0"
                                   style={{ backgroundColor: palette.swatchHex }}
                                 />
-                                <p className="text-[14px] sm:text-[15.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate leading-snug">
+                                <p className="text-[14px] sm:text-[15.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] line-clamp-2 break-words leading-snug">
                                   {item.habit.title}
                                 </p>
                               </div>
@@ -1037,9 +1037,9 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('بحث...', 'Search...')}
               aria-label={t('ابحث في الملاحظات والامتنان', 'Search notes and gratitude')}
-              className={`w-full rounded-full py-2 text-xs sm:text-sm focus:outline-none transition ${
+              className={`w-full min-w-0 rounded-full py-2 text-xs sm:text-sm outline-none focus:outline-none focus-visible:outline-none transition ${
                 isDark
-                  ? 'bg-[#1F1F23] text-white placeholder:text-neutral-500 ring-1 ring-white/[0.06]'
+                  ? 'bg-[#1F1F23] text-white placeholder:text-neutral-500 ring-1 ring-white/[0.06] focus:ring-white/25'
                   : 'bg-[#F9F9F9] text-neutral-900 placeholder:text-neutral-400 ring-1 ring-black/[0.05] focus:bg-white focus:ring-neutral-900/15'
               } ${isRtl ? 'pr-9 pl-3.5' : 'pl-9 pr-3.5'}`}
             />

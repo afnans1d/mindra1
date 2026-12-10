@@ -1,6 +1,5 @@
 import {
   doc,
-  getDoc,
   getDocFromServer,
   serverTimestamp,
   setDoc,
@@ -125,15 +124,7 @@ function mapSlotDoc(
 async function fetchSlotStrict(uid: string, slotId: DeviceSlotId): Promise<DeviceSlot | null> {
   if (!db) return null;
   const ref = doc(db, 'users', uid, 'devices', slotId);
-  let snap;
-  try {
-    snap = await getDocFromServer(ref);
-  } catch (error) {
-    if (isNetworkOrOfflineError(error)) {
-      throw error;
-    }
-    snap = await getDoc(ref);
-  }
+  const snap = await getDocFromServer(ref);
   if (!snap.exists()) return null;
   return mapSlotDoc(uid, slotId, snap.data() as Record<string, unknown>);
 }

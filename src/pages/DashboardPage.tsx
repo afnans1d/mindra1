@@ -1007,7 +1007,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                     } ${
                       compactHabitCol
                         ? 'w-[54px] min-w-[54px] max-w-[54px] text-center'
-                        : 'w-[118px] min-w-[118px] max-w-[118px] sm:w-[195px] sm:min-w-[195px] sm:max-w-[215px]'
+                        : 'w-[152px] min-w-[152px] max-w-[162px] sm:w-[215px] sm:min-w-[215px] sm:max-w-[240px]'
                     }`}
                   >
                     {compactHabitCol ? '•' : t('العادة', 'Habit')}
@@ -1099,7 +1099,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                           } ${
                             compactHabitCol
                               ? 'w-[54px] min-w-[54px] max-w-[54px]'
-                              : 'w-[118px] min-w-[118px] max-w-[118px] sm:w-[195px] sm:min-w-[195px] sm:max-w-[215px]'
+                              : 'w-[152px] min-w-[152px] max-w-[162px] sm:w-[215px] sm:min-w-[215px] sm:max-w-[240px]'
                           } ${rowBottomBorder}`}
                         >
                           {compactHabitCol ? (
@@ -1128,8 +1128,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                               </button>
                             </div>
                           ) : (
-                            <div className="flex items-center justify-between gap-1 sm:gap-2">
-                              <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+                            <div className="flex items-center justify-between gap-1 sm:gap-2 min-w-0">
+                              <div className="flex items-center gap-1.5 sm:gap-2.5 flex-1 min-w-0">
                                 <span
                                   className="h-2.5 w-2.5 sm:h-3 sm:w-3 rounded-full shrink-0"
                                   style={getLiquidGlassOrbStyle({
@@ -1140,8 +1140,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                                     compact: true,
                                   })}
                                 />
-                                <div className="min-w-0">
-                                  <p className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] truncate">
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] line-clamp-2 break-words leading-snug">
                                     {habit.title}
                                   </p>
                                   <p className="sm:hidden mt-0.5 text-[10px] font-medium leading-tight text-[var(--text-muted)] truncate">
@@ -1788,11 +1788,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
 
         {/* Balanced Bento Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch">
-          <div className="lg:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch">
+          <div className="lg:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch min-w-0">
             {/* Notes & Thoughts Inner Card */}
             <div
               data-tour="daily-notes"
-              className="rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 flex flex-col gap-3.5 transition-colors"
+              className="min-w-0 rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 flex flex-col gap-3.5 transition-colors"
             >
               <h3
                 className="text-base sm:text-lg font-extrabold"
@@ -1812,12 +1812,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                   'Write your notes, thoughts, or anything worth remembering about today...'
                 )}
                 aria-label={t('الملاحظات والأفكار', 'Notes & Thoughts')}
-                className="w-full flex-1 min-h-[126px] rounded-[28px] ios-input px-5 py-4 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                className="w-full min-w-0 flex-1 min-h-[126px] rounded-[28px] ios-input px-5 py-4 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:outline-none"
               />
             </div>
 
             {/* 3 Numbered Gratitude Rows Inner Card */}
-            <div className="rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 flex flex-col gap-3.5 transition-colors">
+            <div className="min-w-0 rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 flex flex-col gap-3.5 transition-colors">
               <div className="flex items-center justify-between gap-2">
                 <h3
                   className="text-base sm:text-lg font-extrabold"
@@ -1836,9 +1836,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                 )}
               </div>
 
-              <div className="space-y-2.5">
+              <div className="space-y-2.5 min-w-0">
                 {gratitudeLines.map((line, idx) => (
-                  <div key={idx} className="flex items-center gap-2.5">
+                  <div key={idx} className="flex items-center gap-2.5 w-full min-w-0">
                     <span
                       className="flex h-7 w-7 items-center justify-center rounded-full text-xs font-extrabold tabular-nums shrink-0"
                       style={getLiquidGlassOrbStyle({
@@ -1869,7 +1869,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                       }}
                       placeholder={t('أمتنّ اليوم لـ...', 'Today I am grateful for...')}
                       aria-label={t(`امتنان رقم ${idx + 1}`, `Gratitude item ${idx + 1}`)}
-                      className="flex-1 rounded-full ios-input px-5 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                      className="w-full min-w-0 flex-1 rounded-full ios-input px-4 sm:px-5 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:outline-none"
                     />
                   </div>
                 ))}
@@ -1877,7 +1877,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
             </div>
 
             {/* Memorable Moment Single-Line Inner Card */}
-            <div className="lg:col-span-2 rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 space-y-3 transition-colors">
+            <div className="lg:col-span-2 min-w-0 rounded-[2rem] bg-[#F8F8F8] dark:bg-[#262629] border border-black/[0.04] dark:border-white/[0.09] p-4 sm:p-5 space-y-3 transition-colors">
               <h3
                 className="text-base sm:text-lg font-extrabold"
                 style={{ color: isDark ? '#D1BFF3' : '#593D94' }}
@@ -1902,7 +1902,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                   'One line to capture the best moment of today...'
                 )}
                 aria-label={t('لحظة لا تُنسى', 'Memorable Moment')}
-                className="w-full rounded-full ios-input px-5 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                className="w-full min-w-0 rounded-full ios-input px-4 sm:px-5 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:outline-none"
               />
             </div>
           </div>

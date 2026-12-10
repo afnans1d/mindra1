@@ -396,8 +396,10 @@ export const CalendarPage: React.FC = () => {
 
       <form
         onSubmit={handleAddTodo}
-        className={`mt-3 flex items-center gap-1.5 rounded-full ps-3 pe-1 py-1 ${
-          isDark ? 'bg-white/[0.06]' : 'bg-white ring-1 ring-black/[0.05]'
+        className={`mt-3 flex items-center gap-1.5 rounded-full ps-3 pe-1 py-1 transition ${
+          isDark
+            ? 'bg-white/[0.06] focus-within:ring-1 focus-within:ring-white/25'
+            : 'bg-white ring-1 ring-black/[0.05] focus-within:ring-black/20'
         }`}
       >
         <input
@@ -407,7 +409,7 @@ export const CalendarPage: React.FC = () => {
           maxLength={60}
           placeholder={t('مهمة جديدة...', 'New task...')}
           aria-label={t('إضافة مهمة شهرية', 'Add monthly task')}
-          className="flex-1 min-w-0 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none py-1"
+          className="flex-1 min-w-0 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:outline-none focus-visible:outline-none py-1"
         />
         <button
           type="submit"
@@ -955,7 +957,7 @@ export const CalendarPage: React.FC = () => {
               'اكتب اقتباساً أو تذكيراً أو خلاصة جميلة لهذا الشهر...',
               'Write a monthly quote, reminder, or reflection...'
             )}
-            className="w-full bg-transparent text-xs sm:text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none focus:outline-none leading-relaxed"
+            className="w-full min-w-0 bg-transparent text-xs sm:text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none outline-none focus:outline-none focus-visible:outline-none rounded-xl leading-relaxed"
           />
         </div>
       </section>

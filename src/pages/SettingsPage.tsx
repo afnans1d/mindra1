@@ -252,7 +252,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
               maxLength={80}
               value={displayNameInput}
               onChange={(e) => setDisplayNameInput(e.target.value)}
-              className="w-full rounded-2xl ios-input px-4 py-3 text-sm font-medium text-[var(--text-primary)]"
+              className="w-full min-w-0 rounded-2xl ios-input px-4 py-3 text-sm font-medium text-[var(--text-primary)] outline-none focus-visible:outline-none"
             />
           </div>
 
@@ -434,7 +434,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
               onClick={() => void handleSendPasswordReset()}
               className="w-full p-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--bg-surface-subtle)] transition-colors"
             >
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] shrink-0">
                   <KeyRound className="h-4 w-4" />
                 </span>
@@ -451,7 +451,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
             onClick={() => void logout()}
             className="w-full p-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--bg-surface-subtle)] transition-colors"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] shrink-0">
                 <LogOut className="h-4 w-4" />
               </span>
@@ -467,7 +467,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
             onClick={() => setDeleteStepOpen((v) => !v)}
             className="w-full p-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--status-danger-soft)]/40 transition-colors"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--status-danger-soft)] text-[var(--status-danger)] shrink-0">
                 <Trash2 className="h-4 w-4" />
               </span>
@@ -519,7 +519,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
                     if (deleteError) setDeleteError(null);
                   }}
                   placeholder={deleteKeyword}
-                  className="w-full sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm"
+                  className="w-full min-w-0 sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm outline-none focus:outline-none focus-visible:outline-none focus:border-[var(--status-danger)] focus:ring-2 focus:ring-[var(--status-danger-soft)] transition"
                 />
               </div>
 
@@ -541,7 +541,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
                       if (deleteError) setDeleteError(null);
                     }}
                     placeholder="••••••••"
-                    className="w-full sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm"
+                    className="w-full min-w-0 sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm outline-none focus:outline-none focus-visible:outline-none focus:border-[var(--status-danger)] focus:ring-2 focus:ring-[var(--status-danger-soft)] transition"
                   />
                 </div>
               )}

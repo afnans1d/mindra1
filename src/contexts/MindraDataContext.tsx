@@ -307,7 +307,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setLoading(false);
       }
     }
-  }, [flushPendingQueue, persistSnapshot, uid]);
+  }, [flushPendingQueue, persistSnapshot, refreshSession, uid]);
 
   useEffect(() => {
     if (!uid) {

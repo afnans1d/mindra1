@@ -35,7 +35,6 @@ import {
   writeUserStore,
 } from '../sync/offlineStore';
 import type { User } from 'firebase/auth';
-import { isAdminIdentity, PRIMARY_ADMIN_EMAIL } from '../adminConfig';
 import { mapDocToUserProfile } from '../../services/authService';
 import { buildMissingLegacyUserFieldsPatch } from '../../services/legacyProfileHelper';
 import type { MonthlyGoal } from '../../types/goals';
@@ -506,7 +505,7 @@ describe('themePalettes & single monochrome black and white theme', () => {
   });
 });
 
-describe('licensing, admin RBAC, legacy migration, and freeze preservation', () => {
+describe('licensing, waiting access gate, legacy migration, and freeze preservation', () => {
   it('allows app access only when accountStatus is approved, licenseStatus is active, and licenseType is lifetime', () => {
     expect(isProfileApprovedAndLicensed(null)).toBe(false);
     expect(
@@ -540,17 +539,39 @@ describe('licensing, admin RBAC, legacy migration, and freeze preservation', () 
     expect(
       isProfileApprovedAndLicensed({
         accountStatus: 'approved',
+        licenseStatus: 'inactive',
+        licenseType: 'lifetime',
+      })
+    ).toBe(false);
+    expect(
+      isProfileApprovedAndLicensed({
+        accountStatus: 'approved',
         licenseStatus: 'active',
         licenseType: 'lifetime',
       })
     ).toBe(true);
   });
 
-  it('strictly verifies primary admin identity only when email matches and is verified', () => {
-    expect(isAdminIdentity(null)).toBe(false);
-    expect(isAdminIdentity({ email: PRIMARY_ADMIN_EMAIL, emailVerified: false })).toBe(false);
-    expect(isAdminIdentity({ email: 'other@example.com', emailVerified: true })).toBe(false);
-    expect(isAdminIdentity({ email: 'AFNANVA59@GMAIL.COM ', emailVerified: true })).toBe(true);
+  it('keeps waiting-screen gating identical even for emails previously used for admin operations', () => {
+    const fakeUser = {
+      uid: 'u_console_operator',
+      displayName: 'Operator',
+      email: 'afnanva59@gmail.com',
+      photoURL: '',
+      emailVerified: true,
+    } as unknown as User;
+
+    const mapped = mapDocToUserProfile(fakeUser, {
+      uid: 'u_console_operator',
+      displayName: 'Operator',
+      email: 'afnanva59@gmail.com',
+      accountStatus: 'pending',
+      licenseType: 'none',
+      licenseStatus: 'inactive',
+      preferences: { theme: 'light', locale: 'ar', weekStartsOn: 6 },
+    });
+
+    expect(isProfileApprovedAndLicensed(mapped)).toBe(false);
   });
 
   it('maps legacy user docs missing accountStatus to pending/inactive without auto-licensing', () => {
@@ -732,6 +753,42 @@ describe('licensing, admin RBAC, legacy migration, and freeze preservation', () 
     expect(flushedIds).toEqual(['entry:h1_2026-12-09', 'metric:2026-12-09']);
     expect(getPendingMutations(uid)).toHaveLength(0);
     expect(readUserStore(uid, 'cache_habits', [])).toHaveLength(1);
+  });
+
+  it('removes all in-app admin UI, routes, and queries while preserving single waiting screen', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = process.cwd();
+
+    expect(fs.existsSync(path.join(root, 'src/pages/AdminPage.tsx'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'src/services/adminService.ts'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'src/lib/adminConfig.ts'))).toBe(false);
+
+    const routesSrc = fs.readFileSync(path.join(root, 'src/app/routes.tsx'), 'utf8');
+    const appShellSrc = fs.readFileSync(
+      path.join(root, 'src/components/navigation/AppShell.tsx'),
+      'utf8'
+    );
+    const authCtxSrc = fs.readFileSync(path.join(root, 'src/contexts/AuthContext.tsx'), 'utf8');
+    const statusPageSrc = fs.readFileSync(
+      path.join(root, 'src/pages/AccountStatusPage.tsx'),
+      'utf8'
+    );
+
+    expect(routesSrc).not.toContain('AdminPage');
+    expect(routesSrc).not.toContain('isAdmin');
+    expect(routesSrc).toContain('AccountStatusPage');
+
+    expect(appShellSrc).not.toContain('admin');
+    expect(appShellSrc).not.toContain('isAdmin');
+
+    expect(authCtxSrc).not.toContain('isAdmin');
+    expect(authCtxSrc).not.toContain('adminConfig');
+
+    expect(statusPageSrc).not.toContain('onOpenAdmin');
+    expect(statusPageSrc).not.toContain('reviewNote');
+    expect(statusPageSrc).not.toContain('deviceVerification.slots');
+    expect(statusPageSrc).not.toContain('Admin-managed');
   });
 });
 

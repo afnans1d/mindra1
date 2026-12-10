@@ -341,7 +341,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder={t('كيف تحب أن نرحب بك؟', 'How should we greet you?')}
-                className="w-full h-11 rounded-[14px] sm:rounded-2xl ios-input px-3.5 text-sm text-[var(--text-primary)]"
+                className="w-full min-w-0 h-11 rounded-[14px] sm:rounded-2xl ios-input px-3.5 text-sm text-[var(--text-primary)] outline-none focus-visible:outline-none"
               />
             </div>
           )}
@@ -362,7 +362,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@example.com"
-              className="w-full h-11 rounded-[14px] sm:rounded-2xl ios-input px-3.5 text-sm text-left text-[var(--text-primary)]"
+              className="w-full min-w-0 h-11 rounded-[14px] sm:rounded-2xl ios-input px-3.5 text-sm text-left text-[var(--text-primary)] outline-none focus-visible:outline-none"
             />
           </div>
 
@@ -399,7 +399,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className={`w-full h-11 rounded-[14px] sm:rounded-2xl ios-input text-sm text-left text-[var(--text-primary)] ${
+                  className={`w-full min-w-0 h-11 rounded-[14px] sm:rounded-2xl ios-input text-sm text-left text-[var(--text-primary)] outline-none focus-visible:outline-none ${
                     isRtl ? 'pl-11 pr-3.5' : 'pr-11 pl-3.5'
                   }`}
                 />

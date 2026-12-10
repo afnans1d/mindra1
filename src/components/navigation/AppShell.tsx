@@ -7,7 +7,6 @@ import {
   Moon,
   RefreshCw,
   Settings,
-  ShieldCheck,
   Sun,
 } from 'lucide-react';
 import { useLocale } from '../../contexts/LocaleContext';
@@ -17,7 +16,7 @@ import type { SyncStatus } from '../../types/user';
 import { AppFooter } from '../common/AppFooter';
 import { MindraWordmark } from '../common/MindraWordmark';
 
-export type AppRouteKey = 'dashboard' | 'stats' | 'calendar' | 'settings' | 'admin';
+export type AppRouteKey = 'dashboard' | 'stats' | 'calendar' | 'settings';
 
 interface AppShellProps {
   activeRoute: AppRouteKey;
@@ -60,13 +59,6 @@ const NAV_ITEMS: Array<{
   },
 ];
 
-const ADMIN_NAV_ITEM: (typeof NAV_ITEMS)[number] = {
-  key: 'admin',
-  labelAr: 'الإدارة',
-  labelEn: 'Admin',
-  icon: ShieldCheck,
-};
-
 export const AppShell: React.FC<AppShellProps> = ({
   activeRoute,
   onNavigate,
@@ -74,21 +66,15 @@ export const AppShell: React.FC<AppShellProps> = ({
   onRetrySync,
   children,
 }) => {
-  const { profile, isAdmin, canAccessAppData, savePreferences, logout } = useAuth();
+  const { profile, canAccessAppData, savePreferences, logout } = useAuth();
   const { theme, palette, toggleTheme } = useTheme();
   const { locale, setLocale, t } = useLocale();
   const isDark = theme === 'dark';
   const isSyncing = syncStatus.status === 'syncing';
 
-  const visibleNavItems = canAccessAppData
-    ? isAdmin
-      ? [...NAV_ITEMS, ADMIN_NAV_ITEM]
-      : NAV_ITEMS
-    : isAdmin
-      ? [ADMIN_NAV_ITEM]
-      : [];
+  const visibleNavItems = canAccessAppData ? NAV_ITEMS : [];
 
-  const homeRoute: AppRouteKey = canAccessAppData ? 'dashboard' : 'admin';
+  const homeRoute: AppRouteKey = 'dashboard';
 
   const handleToggleTheme = () => {
     const nextTheme = isDark ? 'light' : 'dark';
@@ -317,7 +303,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         }`}
       >
         <div className="flex-1 min-w-0">{children}</div>
-        {(activeRoute === 'settings' || activeRoute === 'admin') && (
+        {activeRoute === 'settings' && (
           <AppFooter className="mt-8 pt-2 pb-1" />
         )}
       </main>
@@ -326,17 +312,9 @@ export const AppShell: React.FC<AppShellProps> = ({
       {visibleNavItems.length > 1 && (
         <nav
           aria-label={t('شريط التنقل السفلي', 'Bottom navigation')}
-          className={`lg:hidden fixed bottom-dock-safe inset-x-3 sm:inset-x-4 mx-auto z-40 rounded-full ios-glass-floating px-2.5 py-1.5 ${
-            visibleNavItems.length === 5
-              ? 'max-w-[calc(100vw-1.5rem)] sm:max-w-[360px] md:max-w-[400px]'
-              : 'max-w-[calc(100vw-1.5rem)] sm:max-w-[310px] md:max-w-[340px]'
-          }`}
+          className="lg:hidden fixed bottom-dock-safe inset-x-3 sm:inset-x-4 mx-auto z-40 rounded-full ios-glass-floating px-2.5 py-1.5 max-w-[calc(100vw-1.5rem)] sm:max-w-[310px] md:max-w-[340px]"
         >
-          <div
-            className={`grid items-center w-full gap-1 ${
-              visibleNavItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
-            }`}
-          >
+          <div className="grid items-center w-full gap-1 grid-cols-4">
             {visibleNavItems.map((item) => {
               const active = activeRoute === item.key;
               const label = t(item.labelAr, item.labelEn);
