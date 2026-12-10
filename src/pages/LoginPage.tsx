@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Eye, EyeOff, MailCheck, RefreshCw } from 'lucide-react';
 import { AppFooter } from '../components/common/AppFooter';
 import { MindraWordmark } from '../components/common/MindraWordmark';
@@ -31,6 +31,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const prevUserUidRef = useRef<string | null>(user?.uid ?? null);
+
+  useEffect(() => {
+    const prevUid = prevUserUidRef.current;
+    const currentUid = user?.uid ?? null;
+    prevUserUidRef.current = currentUid;
+    if (prevUid && !currentUid) {
+      setDisplayName('');
+      setEmail('');
+      setPassword('');
+      setShowPassword(false);
+      setError(null);
+      setInfoMessage(null);
+      setMode('signin');
+    }
+  }, [user]);
 
   const handleGoogleSignIn = async () => {
     if (submitting || !firebaseReady) return;
@@ -324,7 +340,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
           </>
         )}
 
-        <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3 sm:space-y-3.5">
+        <form
+          onSubmit={(e) => void handleEmailSubmit(e)}
+          autoComplete="off"
+          className="space-y-3 sm:space-y-3.5"
+        >
           {mode === 'signup' && (
             <div>
               <label
@@ -335,9 +355,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
               </label>
               <input
                 id="auth-name"
+                name="mindra_signup_name"
                 type="text"
                 maxLength={80}
                 required
+                autoComplete="off"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder={t('كيف تحب أن نرحب بك؟', 'How should we greet you?')}
@@ -355,10 +377,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
             </label>
             <input
               id="auth-email"
+              name="mindra_auth_email"
               type="email"
               dir="ltr"
               required
-              autoComplete="email"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@example.com"
@@ -392,11 +417,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onBackToWelcome }) => {
               <div className="relative">
                 <input
                   id="auth-password"
+                  name="mindra_auth_password"
                   type={showPassword ? 'text' : 'password'}
                   dir="ltr"
                   required
                   minLength={6}
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className={`w-full min-w-0 h-11 rounded-[14px] sm:rounded-2xl ios-input text-sm text-left text-[var(--text-primary)] outline-none focus-visible:outline-none ${

@@ -13,7 +13,7 @@ export type ColorThemeId =
 export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
 export type LicenseType = 'none' | 'lifetime';
 export type LicenseStatus = 'inactive' | 'active' | 'revoked';
-export type DeviceSlotId = 'slot_1' | 'slot_2';
+export type DeviceSlotId = string;
 
 export interface UserPreferences {
   theme: ThemeMode;
@@ -59,6 +59,17 @@ export interface SyncStatus {
   errorMessage: string | null;
 }
 
+const DIRECT_OWNER_EMAIL = 'afnanva59@gmail.com';
+
+export function hasDirectPrimaryOwnerAccess(
+  identity?: { email?: string | null; emailVerified?: boolean } | null
+): boolean {
+  if (!identity || identity.emailVerified !== true || typeof identity.email !== 'string') {
+    return false;
+  }
+  return identity.email.trim().toLowerCase() === DIRECT_OWNER_EMAIL;
+}
+
 export function isProfileApprovedAndLicensed(
   profile?: Pick<UserProfile, 'accountStatus' | 'licenseStatus' | 'licenseType'> | null
 ): boolean {
@@ -68,4 +79,11 @@ export function isProfileApprovedAndLicensed(
     profile.licenseStatus === 'active' &&
     profile.licenseType === 'lifetime'
   );
+}
+
+export function hasFullAppAccess(
+  identity?: { email?: string | null; emailVerified?: boolean } | null,
+  profile?: Pick<UserProfile, 'accountStatus' | 'licenseStatus' | 'licenseType'> | null
+): boolean {
+  return hasDirectPrimaryOwnerAccess(identity) || isProfileApprovedAndLicensed(profile);
 }

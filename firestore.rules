@@ -72,6 +72,10 @@ service cloud.firestore {
         && hasActiveLicenseFields(get(/databases/$(database)/documents/users/$(userId)).data);
     }
 
+    function hasAppAccess(userId) {
+      return isVerifiedOwner(userId) && (isAdmin() || hasActiveLicense(userId));
+    }
+
     function habitExists(userId, habitId) {
       return exists(/databases/$(database)/documents/users/$(userId)/habits/$(habitId));
     }
@@ -119,7 +123,7 @@ service cloud.firestore {
         && isValidAccountStatus(data.accountStatus)
         && isValidLicenseType(data.licenseType)
         && isValidLicenseStatus(data.licenseStatus)
-        && data.maxDevices is int && data.maxDevices == 2
+        && data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 999
         && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
         && data.reviewedBy is string && data.reviewedBy.size() <= 254
         && data.reviewNote is string && data.reviewNote.size() <= 400
@@ -160,16 +164,24 @@ service cloud.firestore {
       ]);
     }
 
-    // Tier 3 helper: licensed owner updating only profile/preferences without touching review/license fields
+    // Tier 3 helper: licensed owner (or verified primary owner) updating only profile/preferences
     function canLicensedOwnerUpdateUser(userId, ex, inc) {
       let changed = inc.diff(ex).affectedKeys();
       return isVerifiedOwner(userId)
         && ('accountStatus' in ex)
-        && ex.accountStatus == 'approved'
-        && ('licenseStatus' in ex)
-        && ex.licenseStatus == 'active'
         && ('licenseType' in ex)
-        && ex.licenseType == 'lifetime'
+        && ('licenseStatus' in ex)
+        && ('maxDevices' in ex)
+        && ('reviewedBy' in ex)
+        && ('reviewNote' in ex)
+        && (
+          isAdmin()
+          || (
+            ex.accountStatus == 'approved'
+            && ex.licenseStatus == 'active'
+            && ex.licenseType == 'lifetime'
+          )
+        )
         && inc.accountStatus == ex.accountStatus
         && inc.licenseType == ex.licenseType
         && inc.licenseStatus == ex.licenseStatus
@@ -209,7 +221,7 @@ service cloud.firestore {
           'userId', 'slotId', 'deviceId', 'label', 'userAgentShort', 'createdAt', 'lastSeenAt'
         ])
         && data.userId == userId
-        && slotId in ['slot_1', 'slot_2']
+        && isValidId(slotId)
         && data.slotId == slotId
         && data.deviceId is string && data.deviceId.size() >= 8 && data.deviceId.size() <= 128 && data.deviceId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
@@ -332,6 +344,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidHeroBannerState(data, userId) {
+      return data.keys().hasAll(['userId', 'stateKey', 'mode', 'dataUrl', 'positionX', 'positionY', 'zoom', 'clientUpdatedAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'stateKey', 'mode', 'dataUrl', 'positionX', 'positionY', 'zoom', 'clientUpdatedAt', 'updatedAt'])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.stateKey == 'heroBanner'
+        && data.mode in ['default', 'custom', 'hidden']
+        && data.dataUrl is string && data.dataUrl.size() <= 750000
+        && (data.mode == 'custom' || data.dataUrl == '')
+        && data.positionX is number && data.positionX >= 0 && data.positionX <= 100
+        && data.positionY is number && data.positionY >= 0 && data.positionY <= 100
+        && data.zoom is number && data.zoom >= 1 && data.zoom <= 2
+        && data.clientUpdatedAt is int && data.clientUpdatedAt >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalendarPlannerState(data, userId) {
+      return data.keys().hasAll(['userId', 'stateKey', 'mode', 'payloadJson', 'clientUpdatedAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'stateKey', 'mode', 'payloadJson', 'clientUpdatedAt', 'updatedAt'])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.stateKey == 'calendarPlanner'
+        && data.mode in ['gregorian', 'hijri', 'both']
+        && data.payloadJson is string && data.payloadJson.size() <= 500000
+        && data.clientUpdatedAt is int && data.clientUpdatedAt >= 0
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /adminReviewLogs/{logId} {
       allow get: if isValidId(logId) && isAdmin();
@@ -365,24 +405,23 @@ service cloud.firestore {
 
       allow update: if resource != null && canUpdateUser(userId);
 
-      allow delete: if isValidId(userId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+      allow delete: if isValidId(userId) && hasAppAccess(userId);
 
-      // Registered Device Slots (max 2 devices per account, Admin-only removal/reset)
+      // Registered Devices (unlimited devices per verified email on the same account)
       match /devices/{slotId} {
         allow get: if isValidId(userId) && isValidId(slotId) && (isVerifiedOwner(userId) || isAdmin());
         allow list: if (isVerifiedOwner(userId) && existing().userId == request.auth.uid) || isAdmin();
 
         allow create: if isValidId(userId) && isValidId(slotId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+          && hasAppAccess(userId)
           && isValidDeviceSlot(incoming(), userId, slotId)
           && incoming().userId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().lastSeenAt == request.time;
 
-        allow update: if isValidId(userId) && isValidId(slotId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+        allow update: if resource != null
+          && isValidId(userId) && isValidId(slotId)
+          && hasAppAccess(userId)
           && isValidDeviceSlot(incoming(), userId, slotId)
           && incoming().userId == existing().userId
           && incoming().slotId == existing().slotId
@@ -394,25 +433,53 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(slotId)
           && (
             isAdmin()
-            || (isVerifiedOwner(userId) && hasActiveLicense(userId) && !existsAfter(/databases/$(database)/documents/users/$(userId)))
+            || (hasAppAccess(userId) && !existsAfter(/databases/$(database)/documents/users/$(userId)))
           );
       }
 
-      // Habits (Gated by Active Lifetime License)
+      // Synced App State (Hero Banner & Calendar Planner)
+      match /appState/{stateKey} {
+        allow get: if isValidId(userId) && stateKey in ['heroBanner', 'calendarPlanner'] && hasAppAccess(userId);
+        allow list: if hasAppAccess(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && stateKey in ['heroBanner', 'calendarPlanner']
+          && hasAppAccess(userId)
+          && (
+            (stateKey == 'heroBanner' && isValidHeroBannerState(incoming(), userId))
+            || (stateKey == 'calendarPlanner' && isValidCalendarPlannerState(incoming(), userId))
+          )
+          && incoming().updatedAt == request.time;
+
+        allow update: if resource != null
+          && isValidId(userId)
+          && stateKey in ['heroBanner', 'calendarPlanner']
+          && hasAppAccess(userId)
+          && (
+            (stateKey == 'heroBanner' && isValidHeroBannerState(incoming(), userId))
+            || (stateKey == 'calendarPlanner' && isValidCalendarPlannerState(incoming(), userId))
+          )
+          && incoming().userId == existing().userId
+          && incoming().stateKey == existing().stateKey
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && stateKey in ['heroBanner', 'calendarPlanner'] && hasAppAccess(userId);
+      }
+
+      // Habits (Gated by Active Lifetime License or Direct Verified Owner)
       match /habits/{habitId} {
-        allow get: if isValidId(userId) && isValidId(habitId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
+        allow get: if isValidId(userId) && isValidId(habitId) && hasAppAccess(userId);
+        allow list: if hasAppAccess(userId) && existing().userId == request.auth.uid;
 
         allow create: if isValidId(userId) && isValidId(habitId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+          && hasAppAccess(userId)
           && isValidHabit(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(userId) && isValidId(habitId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+        allow update: if resource != null
+          && isValidId(userId) && isValidId(habitId)
+          && hasAppAccess(userId)
           && isValidHabit(incoming(), userId)
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
@@ -425,25 +492,23 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['color', 'updatedAt'])
           );
 
-        allow delete: if isValidId(userId) && isValidId(habitId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow delete: if isValidId(userId) && isValidId(habitId) && hasAppAccess(userId);
       }
 
-      // Habit Entries (Gated by Active Lifetime License)
+      // Habit Entries (Gated by Active Lifetime License or Direct Verified Owner)
       match /habitEntries/{entryId} {
-        allow get: if isValidId(userId) && isValidId(entryId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
+        allow get: if isValidId(userId) && isValidId(entryId) && hasAppAccess(userId);
+        allow list: if hasAppAccess(userId) && existing().userId == request.auth.uid;
 
         allow create: if isValidId(userId) && isValidId(entryId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+          && hasAppAccess(userId)
           && isValidHabitEntry(incoming(), userId, entryId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && habitExists(userId, incoming().habitId);
 
         allow update: if resource != null && isValidId(userId) && isValidId(entryId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+          && hasAppAccess(userId)
           && isValidHabitEntry(incoming(), userId, entryId)
           && incoming().userId == existing().userId
           && incoming().habitId == existing().habitId
@@ -452,48 +517,46 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
 
-        allow delete: if isValidId(userId) && isValidId(entryId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow delete: if isValidId(userId) && isValidId(entryId) && hasAppAccess(userId);
       }
 
-      // Journal Notes (Gated by Active Lifetime License)
+      // Journal Notes (Gated by Active Lifetime License or Direct Verified Owner)
       match /notes/{noteId} {
-        allow get: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
+        allow get: if isValidId(userId) && isValidId(noteId) && hasAppAccess(userId);
+        allow list: if hasAppAccess(userId) && existing().userId == request.auth.uid;
 
         allow create: if isValidId(userId) && isValidId(noteId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+          && hasAppAccess(userId)
           && isValidNote(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(userId) && isValidId(noteId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+        allow update: if resource != null
+          && isValidId(userId) && isValidId(noteId)
+          && hasAppAccess(userId)
           && isValidNote(incoming(), userId)
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'dateKey', 'updatedAt']);
 
-        allow delete: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow delete: if isValidId(userId) && isValidId(noteId) && hasAppAccess(userId);
       }
 
-      // Daily Metrics (Mood, Gratitude, Moments - Gated by Active Lifetime License)
+      // Daily Metrics (Mood, Gratitude, Moments)
       match /dailyMetrics/{dateKey} {
-        allow get: if isValidId(userId) && isDateKey(dateKey) && isVerifiedOwner(userId) && hasActiveLicense(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
+        allow get: if isValidId(userId) && isDateKey(dateKey) && hasAppAccess(userId);
+        allow list: if hasAppAccess(userId) && existing().userId == request.auth.uid;
 
         allow create: if isValidId(userId) && isDateKey(dateKey)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+          && hasAppAccess(userId)
           && isValidDailyMetric(incoming(), userId, dateKey)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(userId) && isDateKey(dateKey)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+        allow update: if resource != null
+          && isValidId(userId) && isDateKey(dateKey)
+          && hasAppAccess(userId)
           && isValidDailyMetric(incoming(), userId, dateKey)
           && incoming().userId == existing().userId
           && incoming().dateKey == existing().dateKey
@@ -501,24 +564,23 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'energyLevel', 'stressLevel', 'gratitudeItems', 'moments', 'updatedAt']);
 
-        allow delete: if isValidId(userId) && isDateKey(dateKey) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow delete: if isValidId(userId) && isDateKey(dateKey) && hasAppAccess(userId);
       }
 
-      // Monthly Goals (Gated by Active Lifetime License)
+      // Monthly Goals
       match /monthlyGoals/{goalId} {
-        allow get: if isValidId(userId) && isValidId(goalId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
-        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid && hasActiveLicense(userId);
+        allow get: if isValidId(userId) && isValidId(goalId) && hasAppAccess(userId);
+        allow list: if hasAppAccess(userId) && existing().userId == request.auth.uid;
 
         allow create: if isValidId(userId) && isValidId(goalId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+          && hasAppAccess(userId)
           && isValidMonthlyGoal(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(userId) && isValidId(goalId)
-          && isVerifiedOwner(userId)
-          && hasActiveLicense(userId)
+        allow update: if resource != null
+          && isValidId(userId) && isValidId(goalId)
+          && hasAppAccess(userId)
           && isValidMonthlyGoal(incoming(), userId)
           && incoming().userId == existing().userId
           && incoming().monthKey == existing().monthKey
@@ -530,7 +592,7 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'completed', 'updatedAt'])
           );
 
-        allow delete: if isValidId(userId) && isValidId(goalId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
+        allow delete: if isValidId(userId) && isValidId(goalId) && hasAppAccess(userId);
       }
     }
   }

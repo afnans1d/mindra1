@@ -67,8 +67,6 @@ import {
   clampBannerPercent,
   clampBannerZoom,
   compressHeaderImageFile,
-  DEFAULT_HERO_BANNER_SRC,
-  HERO_BANNER_STORE_KEY,
   type StoredHeroBanner,
 } from '../lib/headerMedia';
 import {
@@ -366,6 +364,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
     reloadAll,
     habits,
     entries,
+    heroBanner,
+    updateHeroBanner,
     addHabit,
     editHabit,
     setHabitArchived,
@@ -430,30 +430,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
     y: 50,
     zoom: 1,
   });
-  const [heroBanner, setHeroBanner] = useState<StoredHeroBanner>(() =>
-    uid
-      ? readUserStore<StoredHeroBanner>(uid, HERO_BANNER_STORE_KEY, { mode: 'default' })
-      : { mode: 'default' }
-  );
+  const [bannerImageError, setBannerImageError] = useState(false);
   const [bannerBusy, setBannerBusy] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!uid) {
-      setHeroBanner({ mode: 'default' });
-      return;
-    }
-    setHeroBanner(
-      readUserStore<StoredHeroBanner>(uid, HERO_BANNER_STORE_KEY, { mode: 'default' })
-    );
-  }, [uid]);
-
-  const updateHeroBanner = (next: StoredHeroBanner) => {
-    setHeroBanner(next);
-    if (uid) {
-      writeUserStore(uid, HERO_BANNER_STORE_KEY, next);
-    }
-  };
+    setBannerImageError(false);
+  }, [heroBanner.mode, heroBanner.dataUrl]);
 
   const enterBannerReposition = (source: StoredHeroBanner = heroBanner) => {
     setBannerControlsOpen(false);
@@ -549,7 +532,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
         positionY: 50,
         zoom: 1,
       };
-      updateHeroBanner(nextBanner);
+      await updateHeroBanner(nextBanner);
       enterBannerReposition(nextBanner);
     } catch (err) {
       setBannerError(
@@ -574,6 +557,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
 
   const activeNoteIdRef = useRef<string | null>(null);
   const lastSavedNoteTextRef = useRef<string>('');
+  const prevJournalDateKeyRef = useRef<string>(selectedJournalDateKey);
   const noteSavingRef = useRef<boolean>(false);
   const [noteContent, setNoteContent] = useState('');
   const [, setNoteSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -597,6 +581,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
   }, [journalJumpSignal, todayKey]);
 
   useEffect(() => {
+    const dateChanged = prevJournalDateKeyRef.current !== selectedJournalDateKey;
+    prevJournalDateKeyRef.current = selectedJournalDateKey;
+    if (!dateChanged && document.activeElement === noteTextareaRef.current) {
+      return;
+    }
+
     const primaryNote = dayNotes[0];
     if (primaryNote) {
       activeNoteIdRef.current = primaryNote.id;
@@ -1453,7 +1443,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
               </>
             )}
           </div>
-        ) : (
+        ) : heroBanner.mode === 'custom' && heroBanner.dataUrl && !bannerImageError ? (
           <div
             ref={bannerFrameRef}
             data-tour="dashboard-header"
@@ -1502,13 +1492,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
             }`}
           >
             <img
-              src={
-                heroBanner.mode === 'custom' && heroBanner.dataUrl
-                  ? heroBanner.dataUrl
-                  : DEFAULT_HERO_BANNER_SRC
-              }
+              src={heroBanner.dataUrl}
               alt={t('هيدر المساحة الشخصية', 'Personal space header')}
               draggable={false}
+              onError={() => {
+                setBannerImageError(true);
+                setIsRepositioningBanner(false);
+                setIsDraggingBanner(false);
+              }}
               onLoad={(e) => {
                 const el = e.currentTarget;
                 if (el.naturalWidth && el.naturalHeight) {
@@ -1691,31 +1682,99 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                   </span>
                 </button>
 
-                {heroBanner.mode === 'custom' && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setBannerControlsOpen(false);
-                      updateHeroBanner({ mode: 'default', positionX: 50, positionY: 50, zoom: 1 });
-                    }}
-                    title={t('استعادة الهيدر الافتراضي', 'Restore default header')}
-                    aria-label={t('استعادة الهيدر الافتراضي', 'Restore default header')}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full ios-glass-floating text-[var(--text-primary)] hover:scale-105 transition-transform"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setBannerControlsOpen(false);
+                    void updateHeroBanner({ mode: 'default', positionX: 50, positionY: 50, zoom: 1 });
+                  }}
+                  title={t('استعادة المساحة الافتراضية', 'Restore default banner')}
+                  aria-label={t('استعادة المساحة الافتراضية', 'Restore default banner')}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full ios-glass-floating text-[var(--text-primary)] hover:scale-105 transition-transform"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
 
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     setBannerControlsOpen(false);
-                    updateHeroBanner({ mode: 'hidden' });
+                    void updateHeroBanner({ mode: 'hidden' });
                   }}
                   title={t('إزالة الهيدر', 'Hide header')}
                   aria-label={t('إزالة الهيدر', 'Hide header')}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full ios-glass-floating text-[var(--text-secondary)] hover:text-[var(--status-danger)] hover:scale-105 transition-transform"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            data-tour="dashboard-header"
+            role="button"
+            tabIndex={0}
+            aria-expanded={bannerControlsOpen}
+            aria-label={t('مساحة الهيدر والثيم', 'Header & theme space')}
+            onClick={() => setBannerControlsOpen((prev) => !prev)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setBannerControlsOpen((prev) => !prev);
+              }
+            }}
+            className="relative overflow-hidden rounded-[2rem] h-44 sm:h-56 md:h-64 lg:h-72 bg-[#ECEEF1] dark:bg-[#191A1E] border border-black/[0.06] dark:border-white/[0.08] flex flex-col items-center justify-center text-center px-6 cursor-pointer select-none focus-visible:outline-none transition-colors hover:bg-[#E4E7EC] dark:hover:bg-[#1F2127]"
+          >
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-black/[0.05] dark:bg-white/[0.07] text-[var(--text-secondary)] mb-3">
+              <ImagePlus className="h-5 w-5" />
+            </div>
+            <p className="text-sm sm:text-base font-bold text-[var(--text-primary)]">
+              {t('هنا صورة الهيدر والثيم', 'Header & Theme Banner')}
+            </p>
+            <p className="mt-1 text-xs sm:text-[13px] font-medium text-[var(--text-secondary)] max-w-md">
+              {t(
+                'اضغط هنا لاختيار صورة أو ثيم يناسب مساحتك الشخصية',
+                'Tap here to choose a header image or theme for your space'
+              )}
+            </p>
+
+            {bannerControlsOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={`absolute bottom-3 flex flex-wrap items-center gap-2 ${
+                  isRtl ? 'left-3' : 'right-3'
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={bannerBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setBannerControlsOpen(false);
+                    bannerFileInputRef.current?.click();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full ios-glass-floating px-3.5 py-1.5 text-xs font-bold text-[var(--text-primary)] hover:scale-[1.03] transition-transform"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                  <span>
+                    {bannerBusy
+                      ? t('جارٍ الرفع...', 'Uploading...')
+                      : t('رفع صورة', 'Choose photo')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setBannerControlsOpen(false);
+                    void updateHeroBanner({ mode: 'hidden' });
+                  }}
+                  title={t('إخفاء الهيدر', 'Hide header')}
+                  aria-label={t('إخفاء الهيدر', 'Hide header')}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-full ios-glass-floating text-[var(--text-secondary)] hover:text-[var(--status-danger)] hover:scale-105 transition-transform"
                 >
                   <X className="h-3.5 w-3.5" />

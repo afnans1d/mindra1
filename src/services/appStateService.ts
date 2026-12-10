@@ -1,0 +1,285 @@
+import {
+  doc,
+  getDoc,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  type DocumentData,
+} from 'firebase/firestore';
+import {
+  DEFAULT_FONT_SIZE,
+  DEFAULT_STICKER_SIZE,
+  MAX_FONT_SIZE,
+  MAX_STICKER_SIZE,
+  MIN_FONT_SIZE,
+  MIN_STICKER_SIZE,
+  getNextStickerSlot,
+  type CalendarDayPlan,
+  type CalendarPlannerStore,
+  type CalendarStickerItem,
+} from '../lib/calendarPlannerStorage';
+import { db } from '../lib/firebase';
+import { handleFirestoreError, OperationType } from '../lib/firestoreError';
+import {
+  clampBannerPercent,
+  clampBannerZoom,
+  type StoredHeroBanner,
+} from '../lib/headerMedia';
+import type { CalendarDisplayMode } from '../lib/hijriCalendar';
+
+function normalizeHeroBanner(data: DocumentData | undefined): StoredHeroBanner {
+  if (!data) return { mode: 'default' };
+  const mode =
+    data.mode === 'custom' || data.mode === 'hidden' || data.mode === 'default'
+      ? data.mode
+      : 'default';
+  const dataUrl =
+    mode === 'custom' && typeof data.dataUrl === 'string' && data.dataUrl.startsWith('data:image/')
+      ? data.dataUrl
+      : '';
+  return {
+    mode: mode === 'custom' && !dataUrl ? 'default' : mode,
+    ...(dataUrl ? { dataUrl } : {}),
+    positionX: clampBannerPercent(typeof data.positionX === 'number' ? data.positionX : 50),
+    positionY: clampBannerPercent(typeof data.positionY === 'number' ? data.positionY : 50),
+    zoom: clampBannerZoom(typeof data.zoom === 'number' ? data.zoom : 1),
+    updatedAt:
+      typeof data.clientUpdatedAt === 'number' && Number.isFinite(data.clientUpdatedAt)
+        ? data.clientUpdatedAt
+        : 0,
+  };
+}
+
+function normalizeStickerItem(raw: Partial<CalendarStickerItem>, idx: number): CalendarStickerItem {
+  const slot = getNextStickerSlot(idx);
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : `st_${idx}`,
+    emoji: typeof raw.emoji === 'string' && raw.emoji ? raw.emoji : '✨',
+    ...(raw.key ? { key: raw.key } : {}),
+    size:
+      typeof raw.size === 'number' && Number.isFinite(raw.size)
+        ? Math.min(MAX_STICKER_SIZE, Math.max(MIN_STICKER_SIZE, raw.size))
+        : DEFAULT_STICKER_SIZE,
+    x: typeof raw.x === 'number' && Number.isFinite(raw.x) ? raw.x : slot[0],
+    y: typeof raw.y === 'number' && Number.isFinite(raw.y) ? raw.y : slot[1],
+  };
+}
+
+export function normalizeCalendarPlannerPayload(raw: unknown): CalendarPlannerStore {
+  const fallback: CalendarPlannerStore = { mode: 'both', days: {}, months: {} };
+  if (!raw || typeof raw !== 'object') return fallback;
+  const parsed = raw as Partial<CalendarPlannerStore>;
+  const mode: CalendarDisplayMode =
+    parsed.mode === 'gregorian' || parsed.mode === 'hijri' || parsed.mode === 'both'
+      ? parsed.mode
+      : 'both';
+  const normalizedDays: Record<string, CalendarDayPlan> = {};
+  if (parsed.days && typeof parsed.days === 'object') {
+    for (const [dk, plan] of Object.entries(parsed.days)) {
+      if (!plan || typeof plan !== 'object') continue;
+      const p = plan as Partial<CalendarDayPlan>;
+      normalizedDays[dk] = {
+        text: typeof p.text === 'string' ? p.text : '',
+        fontSize:
+          typeof p.fontSize === 'number' && Number.isFinite(p.fontSize)
+            ? Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, p.fontSize))
+            : DEFAULT_FONT_SIZE,
+        ...(p.boxTint || p.badgeColor ? { boxTint: p.boxTint || p.badgeColor } : {}),
+        stickers: Array.isArray(p.stickers)
+          ? p.stickers.map((s, idx) => normalizeStickerItem(s, idx))
+          : [],
+        strokes: Array.isArray(p.strokes) ? p.strokes : [],
+        updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
+      };
+    }
+  }
+  return {
+    mode,
+    days: normalizedDays,
+    months: parsed.months && typeof parsed.months === 'object' ? parsed.months : {},
+  };
+}
+
+function parseCalendarPlannerDoc(data: DocumentData | undefined): {
+  store: CalendarPlannerStore;
+  clientUpdatedAt: number;
+} {
+  if (!data || typeof data.payloadJson !== 'string') {
+    return {
+      store: { mode: 'both', days: {}, months: {} },
+      clientUpdatedAt: 0,
+    };
+  }
+  try {
+    const parsed = JSON.parse(data.payloadJson);
+    return {
+      store: normalizeCalendarPlannerPayload(parsed),
+      clientUpdatedAt:
+        typeof data.clientUpdatedAt === 'number' && Number.isFinite(data.clientUpdatedAt)
+          ? data.clientUpdatedAt
+          : 0,
+    };
+  } catch {
+    return {
+      store: { mode: 'both', days: {}, months: {} },
+      clientUpdatedAt: 0,
+    };
+  }
+}
+
+export async function fetchHeroBannerCloud(uid: string): Promise<{
+  exists: boolean;
+  banner: StoredHeroBanner;
+}> {
+  if (!db) return { exists: false, banner: { mode: 'default' } };
+  const path = `users/${uid}/appState/heroBanner`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'appState', 'heroBanner'));
+    if (!snap.exists()) return { exists: false, banner: { mode: 'default' } };
+    return { exists: true, banner: normalizeHeroBanner(snap.data()) };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export function subscribeHeroBannerCloud(
+  uid: string,
+  onData: (result: { exists: boolean; banner: StoredHeroBanner }) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const ref = doc(db, 'users', uid, 'appState', 'heroBanner');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData({ exists: false, banner: { mode: 'default' } });
+        return;
+      }
+      onData({
+        exists: true,
+        banner: normalizeHeroBanner(snap.data({ serverTimestamps: 'estimate' })),
+      });
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export async function saveHeroBannerCloud(
+  uid: string,
+  banner: StoredHeroBanner,
+  clientUpdatedAt = Date.now()
+): Promise<void> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const path = `users/${uid}/appState/heroBanner`;
+  const mode = banner.mode;
+  const dataUrl =
+    mode === 'custom' && typeof banner.dataUrl === 'string'
+      ? banner.dataUrl.slice(0, 740_000)
+      : '';
+  const effectiveMode = mode === 'custom' && !dataUrl ? 'default' : mode;
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'appState', 'heroBanner'), {
+      userId: uid,
+      stateKey: 'heroBanner',
+      mode: effectiveMode,
+      dataUrl: effectiveMode === 'custom' ? dataUrl : '',
+      positionX: clampBannerPercent(banner.positionX ?? 50),
+      positionY: clampBannerPercent(banner.positionY ?? 50),
+      zoom: clampBannerZoom(banner.zoom ?? 1),
+      clientUpdatedAt: Math.max(0, Math.round(clientUpdatedAt)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchCalendarPlannerCloud(uid: string): Promise<{
+  exists: boolean;
+  store: CalendarPlannerStore;
+  clientUpdatedAt: number;
+}> {
+  if (!db) {
+    return {
+      exists: false,
+      store: { mode: 'both', days: {}, months: {} },
+      clientUpdatedAt: 0,
+    };
+  }
+  const path = `users/${uid}/appState/calendarPlanner`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'appState', 'calendarPlanner'));
+    if (!snap.exists()) {
+      return {
+        exists: false,
+        store: { mode: 'both', days: {}, months: {} },
+        clientUpdatedAt: 0,
+      };
+    }
+    const parsed = parseCalendarPlannerDoc(snap.data());
+    return { exists: true, ...parsed };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export function subscribeCalendarPlannerCloud(
+  uid: string,
+  onData: (result: {
+    exists: boolean;
+    store: CalendarPlannerStore;
+    clientUpdatedAt: number;
+  }) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const ref = doc(db, 'users', uid, 'appState', 'calendarPlanner');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData({
+          exists: false,
+          store: { mode: 'both', days: {}, months: {} },
+          clientUpdatedAt: 0,
+        });
+        return;
+      }
+      const parsed = parseCalendarPlannerDoc(snap.data({ serverTimestamps: 'estimate' }));
+      onData({ exists: true, ...parsed });
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export async function saveCalendarPlannerCloud(
+  uid: string,
+  store: CalendarPlannerStore,
+  clientUpdatedAt = Date.now()
+): Promise<void> {
+  if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const path = `users/${uid}/appState/calendarPlanner`;
+  const cleanStore = normalizeCalendarPlannerPayload(store);
+  const payloadJson = JSON.stringify(cleanStore);
+  if (payloadJson.length > 495_000) {
+    throw new Error('تجاوزت بيانات التقويم الحد الأقصى للمزامنة السحابية.');
+  }
+  try {
+    await setDoc(doc(db, 'users', uid, 'appState', 'calendarPlanner'), {
+      userId: uid,
+      stateKey: 'calendarPlanner',
+      mode: cleanStore.mode,
+      payloadJson,
+      clientUpdatedAt: Math.max(0, Math.round(clientUpdatedAt)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}

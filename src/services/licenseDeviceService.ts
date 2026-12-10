@@ -121,14 +121,6 @@ function mapSlotDoc(
   };
 }
 
-async function fetchSlotStrict(uid: string, slotId: DeviceSlotId): Promise<DeviceSlot | null> {
-  if (!db) return null;
-  const ref = doc(db, 'users', uid, 'devices', slotId);
-  const snap = await getDocFromServer(ref);
-  if (!snap.exists()) return null;
-  return mapSlotDoc(uid, slotId, snap.data() as Record<string, unknown>);
-}
-
 export async function verifyOrRegisterDevice(uid: string): Promise<DeviceVerificationResult> {
   const localDeviceId = getOrCreateBrowserDeviceId();
   if (!db) {
@@ -166,24 +158,20 @@ export async function verifyOrRegisterDevice(uid: string): Promise<DeviceVerific
 
   try {
     await ensureFirestoreOnline();
-    const [slot1, slot2] = await Promise.all([
-      fetchSlotStrict(uid, 'slot_1'),
-      fetchSlotStrict(uid, 'slot_2'),
-    ]);
-
-    const slots: DeviceSlot[] = [slot1, slot2].filter(Boolean) as DeviceSlot[];
-    const matched = slots.find((s) => s.deviceId === localDeviceId);
     const { label, userAgentShort } = getLocalDeviceMetadata();
+    const deviceRef = doc(db, 'users', uid, 'devices', localDeviceId);
+    const snap = await getDocFromServer(deviceRef);
 
-    if (matched) {
-      const lastSeenMs = matched.lastSeenAt ? Date.parse(matched.lastSeenAt) : 0;
+    if (snap.exists()) {
+      const existing = mapSlotDoc(uid, localDeviceId, snap.data() as Record<string, unknown>);
+      const lastSeenMs = existing.lastSeenAt ? Date.parse(existing.lastSeenAt) : 0;
       const shouldHeartbeat =
         !lastSeenMs || Number.isNaN(lastSeenMs) || Date.now() - lastSeenMs > HEARTBEAT_MIN_INTERVAL_MS;
 
-      if (shouldHeartbeat || matched.label !== label) {
-        const path = `users/${uid}/devices/${matched.slotId}`;
+      if (shouldHeartbeat || existing.label !== label) {
+        const path = `users/${uid}/devices/${localDeviceId}`;
         try {
-          await updateDoc(doc(db, 'users', uid, 'devices', matched.slotId), {
+          await updateDoc(deviceRef, {
             label,
             userAgentShort,
             lastSeenAt: serverTimestamp(),
@@ -197,33 +185,23 @@ export async function verifyOrRegisterDevice(uid: string): Promise<DeviceVerific
 
       writeUserStore<StoredDeviceVerification>(uid, DEVICE_VERIFIED_STORE_KEY, {
         deviceId: localDeviceId,
-        slotId: matched.slotId,
+        slotId: localDeviceId,
         verifiedAt: Date.now(),
       });
 
       return {
         state: 'authorized',
         currentDeviceId: localDeviceId,
-        activeSlotId: matched.slotId,
-        slots,
+        activeSlotId: localDeviceId,
+        slots: [existing],
       };
     }
 
-    const availableSlotId: DeviceSlotId | null = !slot1 ? 'slot_1' : !slot2 ? 'slot_2' : null;
-    if (!availableSlotId) {
-      return {
-        state: 'limit_reached',
-        currentDeviceId: localDeviceId,
-        activeSlotId: null,
-        slots,
-      };
-    }
-
-    const slotPath = `users/${uid}/devices/${availableSlotId}`;
+    const slotPath = `users/${uid}/devices/${localDeviceId}`;
     try {
-      await setDoc(doc(db, 'users', uid, 'devices', availableSlotId), {
+      await setDoc(deviceRef, {
         userId: uid,
-        slotId: availableSlotId,
+        slotId: localDeviceId,
         deviceId: localDeviceId,
         label,
         userAgentShort,
@@ -236,7 +214,7 @@ export async function verifyOrRegisterDevice(uid: string): Promise<DeviceVerific
 
     const createdSlot: DeviceSlot = {
       userId: uid,
-      slotId: availableSlotId,
+      slotId: localDeviceId,
       deviceId: localDeviceId,
       label,
       userAgentShort,
@@ -246,15 +224,15 @@ export async function verifyOrRegisterDevice(uid: string): Promise<DeviceVerific
 
     writeUserStore<StoredDeviceVerification>(uid, DEVICE_VERIFIED_STORE_KEY, {
       deviceId: localDeviceId,
-      slotId: availableSlotId,
+      slotId: localDeviceId,
       verifiedAt: Date.now(),
     });
 
     return {
       state: 'authorized',
       currentDeviceId: localDeviceId,
-      activeSlotId: availableSlotId,
-      slots: [...slots, createdSlot],
+      activeSlotId: localDeviceId,
+      slots: [createdSlot],
     };
   } catch (error) {
     if (isNetworkOrOfflineError(error)) {

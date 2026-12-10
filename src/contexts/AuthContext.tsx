@@ -18,12 +18,25 @@ import {
   type DeviceVerificationResult,
 } from '../services/licenseDeviceService';
 import {
-  isProfileApprovedAndLicensed,
+  hasFullAppAccess,
   type UserPreferences,
   type UserProfile,
 } from '../types/user';
 import { useLocale } from './LocaleContext';
 import { useTheme } from './ThemeContext';
+
+function isDeletedOrInvalidAuthError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  return (
+    code.includes('auth/user-not-found') ||
+    code.includes('auth/user-token-expired') ||
+    code.includes('auth/user-disabled') ||
+    code.includes('auth/invalid-user-token')
+  );
+}
 
 interface AuthContextValue {
   authReady: boolean;
@@ -139,19 +152,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return task;
   }, []);
 
+  const clearLocalSessionState = useCallback(() => {
+    verifiedUidRef.current = null;
+    inFlightDeviceCheckRef.current = null;
+    activeUidRef.current = null;
+    setUser(null);
+    setProfile(null);
+    setIsNewAccount(false);
+    setAuthError(null);
+    setDeviceVerification(createIdleDeviceResult());
+  }, []);
+
   const hydrateUser = useCallback(
     async (firebaseUser: User | null) => {
       setActiveStorageUid(firebaseUser?.uid ?? null);
       activeUidRef.current = firebaseUser?.uid ?? null;
 
       if (!firebaseUser) {
-        verifiedUidRef.current = null;
-        inFlightDeviceCheckRef.current = null;
-        setUser(null);
-        setProfile(null);
-        setIsNewAccount(false);
-        setAuthError(null);
-        setDeviceVerification(createIdleDeviceResult());
+        clearLocalSessionState();
         setAuthReady(true);
         return;
       }
@@ -169,19 +187,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         applyProfileVisualPrefs(userProfile);
 
-        if (firebaseUser.emailVerified && isProfileApprovedAndLicensed(userProfile)) {
-          await runDeviceVerification(firebaseUser.uid, verifiedUidRef.current !== firebaseUser.uid);
+        if (firebaseUser.emailVerified && hasFullAppAccess(firebaseUser, userProfile)) {
+          await runDeviceVerification(
+            firebaseUser.uid,
+            verifiedUidRef.current !== firebaseUser.uid
+          );
         } else {
           verifiedUidRef.current = null;
           setDeviceVerification(createIdleDeviceResult());
         }
       } catch (error) {
+        if (isDeletedOrInvalidAuthError(error)) {
+          const uid = firebaseUser.uid;
+          clearLocalSessionState();
+          await signOutUser(uid).catch(() => {});
+          setAuthReady(true);
+          return;
+        }
         setAuthError(toArabicErrorMessage(error));
       } finally {
         setAuthReady(true);
       }
     },
-    [applyProfileVisualPrefs, runDeviceVerification]
+    [applyProfileVisualPrefs, clearLocalSessionState, runDeviceVerification]
   );
 
   useEffect(() => {
@@ -199,7 +227,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [hydrateUser]);
 
-  // Live Firestore profile subscription so Admin approval, rejection, suspension, or revocation reflects immediately
+  // Live Firestore profile subscription + automatic clean sign-out when account is deleted remotely
   useEffect(() => {
     if (!isFirebaseConfigured || !user || !user.emailVerified) return;
 
@@ -209,7 +237,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (activeUidRef.current !== user.uid) return;
         setProfile(liveProfile);
 
-        if (isProfileApprovedAndLicensed(liveProfile)) {
+        if (hasFullAppAccess(user, liveProfile)) {
           if (verifiedUidRef.current !== user.uid) {
             void runDeviceVerification(user.uid, true);
           }
@@ -220,13 +248,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       () => {
         // Ignore transient offline listener warnings; existing state handles retry
+      },
+      () => {
+        // Account profile deleted from another device -> sign out & wipe cache cleanly
+        const uid = user.uid;
+        clearLocalSessionState();
+        void signOutUser(uid).catch(() => {});
       }
     );
 
     return () => {
       unsubscribe();
     };
-  }, [runDeviceVerification, user]);
+  }, [clearLocalSessionState, runDeviceVerification, user]);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
@@ -236,7 +270,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!currentUser) return;
       if (!profile) {
         void hydrateUser(currentUser);
-      } else if (currentUser.emailVerified && isProfileApprovedAndLicensed(profile)) {
+      } else if (currentUser.emailVerified && hasFullAppAccess(currentUser, profile)) {
         void runDeviceVerification(currentUser.uid, false);
       }
     };
@@ -250,19 +284,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const state = await testFirestoreConnection();
     setConnectionState(state);
     if (!auth?.currentUser) return;
-    const updated = await reloadCurrentUser(auth.currentUser);
-    verifiedUidRef.current = null;
-    await hydrateUser(updated);
-  }, [hydrateUser]);
+    try {
+      const updated = await reloadCurrentUser(auth.currentUser);
+      verifiedUidRef.current = null;
+      await hydrateUser(updated);
+    } catch (error) {
+      if (isDeletedOrInvalidAuthError(error)) {
+        const uid = auth.currentUser.uid;
+        clearLocalSessionState();
+        await signOutUser(uid).catch(() => {});
+        return;
+      }
+      throw error;
+    }
+  }, [clearLocalSessionState, hydrateUser]);
 
   const recheckDeviceAccess = useCallback(async () => {
-    if (!user || !user.emailVerified || !isProfileApprovedAndLicensed(profile)) return;
+    if (!user || !user.emailVerified || !hasFullAppAccess(user, profile)) return;
     await runDeviceVerification(user.uid, true);
   }, [profile, runDeviceVerification, user]);
 
   const saveDisplayName = useCallback(
     async (name: string) => {
-      if (!user || !user.emailVerified || !isProfileApprovedAndLicensed(profile)) return;
+      if (!user || !user.emailVerified || !hasFullAppAccess(user, profile)) return;
       const saved = await updateUserDisplayName(user, name);
       setProfile((prev) => (prev ? { ...prev, displayName: saved } : prev));
     },
@@ -279,7 +323,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLocale(prefs.locale);
       }
       setProfile((prev) => (prev ? { ...prev, preferences: prefs } : prev));
-      if (user && user.emailVerified && isProfileApprovedAndLicensed(profile)) {
+      if (user && user.emailVerified && hasFullAppAccess(user, profile)) {
         await updateUserPreferences(user.uid, prefs);
       }
     },
@@ -295,31 +339,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const targetUser = auth?.currentUser ?? user;
       if (!targetUser) return;
       await deleteUserAccountAndData(targetUser, password);
-      verifiedUidRef.current = null;
-      activeUidRef.current = null;
-      setProfile(null);
-      setUser(null);
-      setIsNewAccount(false);
-      setAuthError(null);
-      setDeviceVerification(createIdleDeviceResult());
+      clearLocalSessionState();
     },
-    [user]
+    [clearLocalSessionState, user]
   );
 
   const logout = useCallback(async () => {
     const uid = user?.uid;
-    verifiedUidRef.current = null;
-    activeUidRef.current = null;
-    setProfile(null);
-    setUser(null);
-    setIsNewAccount(false);
-    setAuthError(null);
-    setDeviceVerification(createIdleDeviceResult());
+    clearLocalSessionState();
     await signOutUser(uid);
-  }, [user]);
+  }, [clearLocalSessionState, user]);
 
   const needsEmailVerification = Boolean(user && !user.emailVerified);
-  const isApprovedAndLicensed = isProfileApprovedAndLicensed(profile);
+  const isApprovedAndLicensed = hasFullAppAccess(user, profile);
   const canAccessAppData = Boolean(
     user &&
       !needsEmailVerification &&

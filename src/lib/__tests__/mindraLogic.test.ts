@@ -25,6 +25,7 @@ import {
   removeMutation,
 } from '../sync/syncEngine';
 import {
+  clearAllMindraBrowserData,
   clearAllTourSeenFlags,
   clearAllUserStores,
   clearUserLocalStore,
@@ -39,7 +40,11 @@ import { mapDocToUserProfile } from '../../services/authService';
 import { buildMissingLegacyUserFieldsPatch } from '../../services/legacyProfileHelper';
 import type { MonthlyGoal } from '../../types/goals';
 import type { Habit, HabitEntry } from '../../types/habit';
-import { isProfileApprovedAndLicensed } from '../../types/user';
+import {
+  hasDirectPrimaryOwnerAccess,
+  hasFullAppAccess,
+  isProfileApprovedAndLicensed,
+} from '../../types/user';
 
 function makeHabit(overrides: Partial<Habit> = {}): Habit {
   return {
@@ -322,9 +327,7 @@ describe('monthly goals & UID isolation / sync queue', () => {
     markTourSeenOnce('uid_B');
     writeUserStore('uid_B', 'hero_banner_v1', { mode: 'custom', dataUrl: 'data:image/jpeg;base64,abc' });
 
-    clearAllUserStores();
-    clearAllCalendarPlannerStores();
-    clearAllTourSeenFlags();
+    clearAllMindraBrowserData();
     setActiveStorageUid(null);
 
     expect(readUserStore('uid_B', 'hero_banner_v1', null)).toBeNull();
@@ -552,18 +555,34 @@ describe('licensing, waiting access gate, legacy migration, and freeze preservat
     ).toBe(true);
   });
 
-  it('keeps waiting-screen gating identical even for emails previously used for admin operations', () => {
-    const fakeUser = {
-      uid: 'u_console_operator',
-      displayName: 'Operator',
+  it('grants direct app access to verified primary owner afnanva59@gmail.com while keeping regular buyers gated until approved', () => {
+    const verifiedPrimary = {
+      uid: 'u_primary',
+      displayName: 'أفنان',
       email: 'afnanva59@gmail.com',
       photoURL: '',
       emailVerified: true,
     } as unknown as User;
 
-    const mapped = mapDocToUserProfile(fakeUser, {
-      uid: 'u_console_operator',
-      displayName: 'Operator',
+    const unverifiedPrimary = {
+      uid: 'u_primary',
+      displayName: 'أفنان',
+      email: 'afnanva59@gmail.com',
+      photoURL: '',
+      emailVerified: false,
+    } as unknown as User;
+
+    const pendingBuyer = {
+      uid: 'u_buyer',
+      displayName: 'Buyer',
+      email: 'buyer@example.com',
+      photoURL: '',
+      emailVerified: true,
+    } as unknown as User;
+
+    const pendingProfile = mapDocToUserProfile(verifiedPrimary, {
+      uid: 'u_primary',
+      displayName: 'أفنان',
       email: 'afnanva59@gmail.com',
       accountStatus: 'pending',
       licenseType: 'none',
@@ -571,7 +590,15 @@ describe('licensing, waiting access gate, legacy migration, and freeze preservat
       preferences: { theme: 'light', locale: 'ar', weekStartsOn: 6 },
     });
 
-    expect(isProfileApprovedAndLicensed(mapped)).toBe(false);
+    expect(isProfileApprovedAndLicensed(pendingProfile)).toBe(false);
+    expect(hasDirectPrimaryOwnerAccess(verifiedPrimary)).toBe(true);
+    expect(hasDirectPrimaryOwnerAccess(unverifiedPrimary)).toBe(false);
+    expect(hasDirectPrimaryOwnerAccess(pendingBuyer)).toBe(false);
+
+    expect(hasFullAppAccess(verifiedPrimary, pendingProfile)).toBe(true);
+    expect(hasFullAppAccess(verifiedPrimary, null)).toBe(true);
+    expect(hasFullAppAccess(unverifiedPrimary, pendingProfile)).toBe(false);
+    expect(hasFullAppAccess(pendingBuyer, pendingProfile)).toBe(false);
   });
 
   it('maps legacy user docs missing accountStatus to pending/inactive without auto-licensing', () => {

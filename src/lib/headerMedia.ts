@@ -1,6 +1,5 @@
 import type { LocaleCode } from '../types/user';
 
-export const DEFAULT_HERO_BANNER_SRC = '/assets/aistudio/Frame_4_c539081d.png';
 export const HERO_BANNER_STORE_KEY = 'hero_banner_v1';
 
 export interface StoredHeroBanner {
@@ -12,6 +11,8 @@ export interface StoredHeroBanner {
   positionY?: number;
   /** Zoom scale multiplier (1..2, default 1). */
   zoom?: number;
+  /** Client epoch ms for last-write-wins cross-device sync. */
+  updatedAt?: number;
 }
 
 export function clampBannerPercent(value: number): number {
@@ -89,8 +90,8 @@ export async function compressHeaderImageFile(
       return canvas.toDataURL('image/jpeg', quality);
     };
 
-    const maxDataUrlLength = 900_000; // ~675KB JPEG — crisp & safe inside localStorage
-    const qualitySteps = [0.84, 0.74, 0.64, 0.54];
+    const maxDataUrlLength = 650_000; // Fits safely inside Firestore 1MB doc limit & localStorage
+    const qualitySteps = [0.82, 0.72, 0.62, 0.52];
     let dataUrl = encodeAt(width, height, qualitySteps[0]);
 
     for (let i = 1; i < qualitySteps.length && dataUrl.length > maxDataUrlLength; i += 1) {

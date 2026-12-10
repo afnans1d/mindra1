@@ -3,11 +3,13 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  type DocumentData,
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -21,6 +23,18 @@ function tsToIso(value: unknown): string | undefined {
   return undefined;
 }
 
+function mapMonthlyGoalDoc(id: string, uid: string, data: DocumentData): MonthlyGoal {
+  return {
+    id,
+    userId: String(data.userId || uid),
+    title: String(data.title || ''),
+    monthKey: String(data.monthKey || ''),
+    completed: Boolean(data.completed),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
 export async function fetchAllMonthlyGoals(uid: string): Promise<MonthlyGoal[]> {
   if (!db) return [];
   const path = `users/${uid}/monthlyGoals`;
@@ -28,22 +42,33 @@ export async function fetchAllMonthlyGoals(uid: string): Promise<MonthlyGoal[]> 
     const snap = await getDocs(
       query(collection(db, 'users', uid, 'monthlyGoals'), where('userId', '==', uid))
     );
-    const items = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        userId: String(data.userId || uid),
-        title: String(data.title || ''),
-        monthKey: String(data.monthKey || ''),
-        completed: Boolean(data.completed),
-        createdAt: tsToIso(data.createdAt),
-        updatedAt: tsToIso(data.updatedAt),
-      };
-    });
-    return items.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+    return snap.docs
+      .map((d) => mapMonthlyGoalDoc(d.id, uid, d.data()))
+      .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeMonthlyGoals(
+  uid: string,
+  onData: (goals: MonthlyGoal[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const q = query(collection(db, 'users', uid, 'monthlyGoals'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapMonthlyGoalDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' })))
+        .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+      onData(items);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
 }
 
 export async function createMonthlyGoal(

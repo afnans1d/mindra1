@@ -510,15 +510,28 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: true })
       .firestore();
 
-    // Unfiltered Admin list queries succeed cleanly without active user tracker license
+    // Unfiltered Admin list queries succeed cleanly
     await assertSucceeds(getDocs(query(collection(adminDb, 'users'), limit(500))));
     await assertSucceeds(
       getDocs(query(collection(adminDb, 'adminReviewLogs'), orderBy('createdAt', 'desc'), limit(100)))
     );
 
-    // Admin still cannot use personal tracker subcollections until own account is approved
-    await assertFails(
+    // Verified primary owner afnanva59@gmail.com accesses personal tracker subcollections & appState directly without approved status
+    await assertSucceeds(
       getDocs(query(collection(adminDb, 'users', 'u_admin', 'habits'), where('userId', '==', 'u_admin')))
+    );
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'users', 'u_admin', 'appState', 'heroBanner'), {
+        userId: 'u_admin',
+        stateKey: 'heroBanner',
+        mode: 'default',
+        dataUrl: '',
+        positionX: 50,
+        positionY: 50,
+        zoom: 1,
+        clientUpdatedAt: 1,
+        updatedAt: serverTimestamp(),
+      })
     );
 
     const logRef = doc(adminDb, 'adminReviewLogs', 'log_test_1');
@@ -544,7 +557,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     await assertFails(deleteDoc(logRef));
   });
 
-  it('5. 3rd device blocked, slot hijacking blocked, Admin device reset allowed, and atomic account+devices deletion works cleanly', async () => {
+  it('5. Unlimited devices allowed on same verified account, deviceId hijacking blocked, Admin device reset allowed, and atomic account+devices deletion works cleanly', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       await setDoc(doc(db, 'users', 'u_ok'), {
@@ -573,9 +586,9 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       .firestore();
 
     await assertSucceeds(
-      setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1'), {
+      setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456'), {
         userId: 'u_ok',
-        slotId: 'slot_1',
+        slotId: 'dev_one_123456',
         deviceId: 'dev_one_123456',
         label: 'Mac • Chrome',
         userAgentShort: 'Mac',
@@ -584,9 +597,9 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
     await assertSucceeds(
-      setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_2'), {
+      setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_two_123456'), {
         userId: 'u_ok',
-        slotId: 'slot_2',
+        slotId: 'dev_two_123456',
         deviceId: 'dev_two_123456',
         label: 'iPhone • Safari',
         userAgentShort: 'iPhone',
@@ -594,72 +607,58 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         lastSeenAt: serverTimestamp(),
       })
     );
-
-    // Authorized device heartbeat update: allowed fields (label, userAgentShort, lastSeenAt) succeed and deviceId stays unchanged
+    // 3rd device on the same verified account succeeds!
     await assertSucceeds(
-      updateDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1'), {
-        label: 'Mac • Chrome (Updated)',
-        userAgentShort: 'Mac/Chrome Updated',
-        lastSeenAt: serverTimestamp(),
-      })
-    );
-    const updatedSlotSnap = await assertSucceeds(getDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1')));
-    expect(updatedSlotSnap.exists()).toBe(true);
-    expect(updatedSlotSnap.data()?.deviceId).toBe('dev_one_123456');
-    expect(updatedSlotSnap.data()?.label).toBe('Mac • Chrome (Updated)');
-    expect(updatedSlotSnap.data()?.userAgentShort).toBe('Mac/Chrome Updated');
-
-    // 3rd device (slot_3) fails
-    await assertFails(
-      setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_3'), {
+      setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_three_1234'), {
         userId: 'u_ok',
-        slotId: 'slot_3',
+        slotId: 'dev_three_1234',
         deviceId: 'dev_three_1234',
-        label: 'iPad',
+        label: 'iPad • Safari',
         userAgentShort: 'iPad',
         createdAt: serverTimestamp(),
         lastSeenAt: serverTimestamp(),
       })
     );
 
-    // Replacing deviceId in slot_1 fails
-    await assertFails(
-      updateDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1'), {
-        deviceId: 'dev_three_1234',
-        lastSeenAt: serverTimestamp(),
-      })
-    );
-
-    // User self-deleting device slot independently fails
-    await assertFails(deleteDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1')));
-
-    // Admin can remove/reset user device slot(s) cleanly
-    await assertSucceeds(deleteDoc(doc(adminDb, 'users', 'u_ok', 'devices', 'slot_1')));
-
-    // Re-occupy freed slot_1 so both slot_1 and slot_2 exist prior to full atomic account deletion
+    // Authorized device heartbeat update: allowed fields (label, userAgentShort, lastSeenAt) succeed and deviceId stays unchanged
     await assertSucceeds(
-      setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1'), {
-        userId: 'u_ok',
-        slotId: 'slot_1',
-        deviceId: 'dev_one_reclaimed',
-        label: 'Mac • Chrome',
-        userAgentShort: 'Mac',
-        createdAt: serverTimestamp(),
+      updateDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456'), {
+        label: 'Mac • Chrome (Updated)',
+        userAgentShort: 'Mac/Chrome Updated',
+        lastSeenAt: serverTimestamp(),
+      })
+    );
+    const updatedSlotSnap = await assertSucceeds(getDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456')));
+    expect(updatedSlotSnap.exists()).toBe(true);
+    expect(updatedSlotSnap.data()?.deviceId).toBe('dev_one_123456');
+    expect(updatedSlotSnap.data()?.label).toBe('Mac • Chrome (Updated)');
+    expect(updatedSlotSnap.data()?.userAgentShort).toBe('Mac/Chrome Updated');
+
+    // Replacing deviceId in existing device doc fails
+    await assertFails(
+      updateDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456'), {
+        deviceId: 'dev_hijack_1234',
         lastSeenAt: serverTimestamp(),
       })
     );
 
-    // Both devices (slot_1 + slot_2) + user profile atomic batch deletion succeeds cleanly without orphan docs
+    // User self-deleting device record independently fails
+    await assertFails(deleteDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456')));
+
+    // Admin can remove/reset user device record cleanly
+    await assertSucceeds(deleteDoc(doc(adminDb, 'users', 'u_ok', 'devices', 'dev_three_1234')));
+
+    // Remaining devices + user profile atomic batch deletion succeeds cleanly without orphan docs
     const batch = writeBatch(ownerDb);
-    batch.delete(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_1'));
-    batch.delete(doc(ownerDb, 'users', 'u_ok', 'devices', 'slot_2'));
+    batch.delete(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456'));
+    batch.delete(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_two_123456'));
     batch.delete(doc(ownerDb, 'users', 'u_ok'));
     await assertSucceeds(batch.commit());
 
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
-      expect((await getDoc(doc(db, 'users', 'u_ok', 'devices', 'slot_1'))).exists()).toBe(false);
-      expect((await getDoc(doc(db, 'users', 'u_ok', 'devices', 'slot_2'))).exists()).toBe(false);
+      expect((await getDoc(doc(db, 'users', 'u_ok', 'devices', 'dev_one_123456'))).exists()).toBe(false);
+      expect((await getDoc(doc(db, 'users', 'u_ok', 'devices', 'dev_two_123456'))).exists()).toBe(false);
       expect((await getDoc(doc(db, 'users', 'u_ok'))).exists()).toBe(false);
     });
   });
@@ -1039,13 +1038,32 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         createdAt: Timestamp.fromMillis(1700000000000),
         updatedAt: Timestamp.fromMillis(1700000000000),
       });
+      await setDoc(doc(db, 'users', 'u_list_ok', 'appState', 'heroBanner'), {
+        userId: 'u_list_ok',
+        stateKey: 'heroBanner',
+        mode: 'default',
+        dataUrl: '',
+        positionX: 50,
+        positionY: 50,
+        zoom: 1,
+        clientUpdatedAt: 1,
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_list_ok', 'appState', 'calendarPlanner'), {
+        userId: 'u_list_ok',
+        stateKey: 'calendarPlanner',
+        mode: 'both',
+        payloadJson: '{"mode":"both","days":{},"months":{}}',
+        clientUpdatedAt: 1,
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
     });
 
     const okDb = testEnv
       .authenticatedContext('u_list_ok', { email: 'listok@example.com', email_verified: true })
       .firestore();
 
-    const [devicesSnap, entriesSnap, notesSnap, metricsSnap, goalsSnap] = await Promise.all([
+    const [devicesSnap, entriesSnap, notesSnap, metricsSnap, goalsSnap, appStateSnap] = await Promise.all([
       assertSucceeds(
         getDocs(query(collection(okDb, 'users', 'u_list_ok', 'devices'), where('userId', '==', 'u_list_ok')))
       ),
@@ -1061,6 +1079,9 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       assertSucceeds(
         getDocs(query(collection(okDb, 'users', 'u_list_ok', 'monthlyGoals'), where('userId', '==', 'u_list_ok')))
       ),
+      assertSucceeds(
+        getDocs(query(collection(okDb, 'users', 'u_list_ok', 'appState'), where('userId', '==', 'u_list_ok')))
+      ),
     ]);
 
     expect(devicesSnap.size).toBe(1);
@@ -1068,5 +1089,15 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     expect(notesSnap.size).toBe(1);
     expect(metricsSnap.size).toBe(1);
     expect(goalsSnap.size).toBe(1);
+    expect(appStateSnap.size).toBe(2);
+
+    // Invalid stateKey or oversized heroBanner rejected
+    await assertFails(
+      setDoc(doc(okDb, 'users', 'u_list_ok', 'appState', 'otherKey'), {
+        userId: 'u_list_ok',
+        stateKey: 'otherKey',
+        updatedAt: serverTimestamp(),
+      })
+    );
   });
 });

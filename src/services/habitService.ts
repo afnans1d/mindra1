@@ -3,12 +3,14 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type Timestamp,
 } from 'firebase/firestore';
 import { toLocalDateKey } from '../lib/dateUtils';
@@ -30,6 +32,31 @@ function toIsoAndDateKey(ts: unknown): { iso?: string; dateKey: string } {
   return { dateKey: toLocalDateKey() };
 }
 
+function mapHabitDoc(id: string, uid: string, data: DocumentData): Habit {
+  const created = toIsoAndDateKey(data.createdAt);
+  const updated = toIsoAndDateKey(data.updatedAt);
+  return {
+    id,
+    userId: String(data.userId || uid),
+    title: String(data.title || ''),
+    description: String(data.description || ''),
+    type: data.type === 'negative' ? 'negative' : 'positive',
+    color: (data.color as HabitColor) || 'lavender',
+    frequencyType:
+      data.frequencyType === 'specific_days' || data.frequencyType === 'weekly_target'
+        ? data.frequencyType
+        : 'daily',
+    targetDays: Array.isArray(data.targetDays) ? data.targetDays.map(Number) : [],
+    weeklyTarget: typeof data.weeklyTarget === 'number' ? data.weeklyTarget : 3,
+    isMain: Boolean(data.isMain),
+    archived: Boolean(data.archived),
+    sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
+    createdAtKey: created.dateKey,
+    createdAt: created.iso,
+    updatedAt: updated.iso,
+  };
+}
+
 export async function fetchHabits(uid: string): Promise<Habit[]> {
   if (!db) return [];
   const path = `users/${uid}/habits`;
@@ -37,35 +64,32 @@ export async function fetchHabits(uid: string): Promise<Habit[]> {
     const snap = await getDocs(
       query(collection(db, 'users', uid, 'habits'), where('userId', '==', uid))
     );
-    const items: Habit[] = snap.docs.map((d) => {
-      const data = d.data();
-      const created = toIsoAndDateKey(data.createdAt);
-      const updated = toIsoAndDateKey(data.updatedAt);
-      return {
-        id: d.id,
-        userId: String(data.userId || uid),
-        title: String(data.title || ''),
-        description: String(data.description || ''),
-        type: data.type === 'negative' ? 'negative' : 'positive',
-        color: (data.color as HabitColor) || 'lavender',
-        frequencyType:
-          data.frequencyType === 'specific_days' || data.frequencyType === 'weekly_target'
-            ? data.frequencyType
-            : 'daily',
-        targetDays: Array.isArray(data.targetDays) ? data.targetDays.map(Number) : [],
-        weeklyTarget: typeof data.weeklyTarget === 'number' ? data.weeklyTarget : 3,
-        isMain: Boolean(data.isMain),
-        archived: Boolean(data.archived),
-        sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
-        createdAtKey: created.dateKey,
-        createdAt: created.iso,
-        updatedAt: updated.iso,
-      };
-    });
+    const items = snap.docs.map((d) => mapHabitDoc(d.id, uid, d.data()));
     return items.sort((a, b) => a.sortOrder - b.sortOrder);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeHabits(
+  uid: string,
+  onData: (habits: Habit[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const q = query(collection(db, 'users', uid, 'habits'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapHabitDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' })))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      onData(items);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
 }
 
 export async function createHabit(
@@ -243,6 +267,23 @@ export async function deleteHabitWithEntries(uid: string, habitId: string): Prom
   }
 }
 
+function mapHabitEntryDoc(id: string, uid: string, data: DocumentData): HabitEntry {
+  const rawStatus = data.status;
+  const status: HabitEntryStatus =
+    rawStatus === 'half' || rawStatus === 'missed' || rawStatus === 'skipped'
+      ? rawStatus
+      : 'done';
+  return {
+    id,
+    userId: String(data.userId || uid),
+    habitId: String(data.habitId || ''),
+    dateKey: String(data.dateKey || ''),
+    status,
+    createdAt: toIsoAndDateKey(data.createdAt).iso,
+    updatedAt: toIsoAndDateKey(data.updatedAt).iso,
+  };
+}
+
 export async function fetchAllHabitEntries(uid: string): Promise<HabitEntry[]> {
   if (!db) return [];
   const path = `users/${uid}/habitEntries`;
@@ -250,26 +291,32 @@ export async function fetchAllHabitEntries(uid: string): Promise<HabitEntry[]> {
     const snap = await getDocs(
       query(collection(db, 'users', uid, 'habitEntries'), where('userId', '==', uid))
     );
-    return snap.docs.map((d) => {
-      const data = d.data();
-      const rawStatus = data.status;
-      const status: HabitEntryStatus =
-        rawStatus === 'half' || rawStatus === 'missed' || rawStatus === 'skipped'
-          ? rawStatus
-          : 'done';
-      return {
-        id: d.id,
-        userId: String(data.userId || uid),
-        habitId: String(data.habitId || ''),
-        dateKey: String(data.dateKey || ''),
-        status,
-        createdAt: toIsoAndDateKey(data.createdAt).iso,
-        updatedAt: toIsoAndDateKey(data.updatedAt).iso,
-      };
-    });
+    return snap.docs.map((d) => mapHabitEntryDoc(d.id, uid, d.data()));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeHabitEntries(
+  uid: string,
+  onData: (entries: HabitEntry[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const q = query(collection(db, 'users', uid, 'habitEntries'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) =>
+          mapHabitEntryDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' }))
+        )
+      );
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
 }
 
 export async function upsertHabitEntry(

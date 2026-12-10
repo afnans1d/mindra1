@@ -20,6 +20,7 @@ type DocRecord = Record<string, unknown>;
 interface SimDb {
   users: Map<string, DocRecord>;
   devices: Map<string, DocRecord>; // key: `${uid}/${slotId}`
+  appState: Map<string, DocRecord>; // key: `${uid}/${stateKey}`
   habits: Map<string, DocRecord>; // key: `${uid}/${habitId}`
   notes: Map<string, DocRecord>; // key: `${uid}/${noteId}`
   dailyMetrics: Map<string, DocRecord>; // key: `${uid}/${dateKey}`
@@ -30,6 +31,7 @@ function createEmptyDb(): SimDb {
   return {
     users: new Map(),
     devices: new Map(),
+    appState: new Map(),
     habits: new Map(),
     notes: new Map(),
     dailyMetrics: new Map(),
@@ -66,6 +68,10 @@ function hasActiveLicense(db: SimDb, userId: string): boolean {
     userData.licenseStatus === 'active' &&
     userData.licenseType === 'lifetime'
   );
+}
+
+function hasAppAccess(db: SimDb, auth: AuthToken | null, userId: string): boolean {
+  return isVerifiedOwner(auth, userId) && (isAdmin(auth) || hasActiveLicense(db, userId));
 }
 
 function hasAllKeys(obj: DocRecord, keys: string[]): boolean {
@@ -145,7 +151,10 @@ function isValidUserProfile(data: DocRecord, userId: string): boolean {
     ['pending', 'approved', 'rejected', 'suspended'].includes(String(data.accountStatus)) &&
     ['none', 'lifetime'].includes(String(data.licenseType)) &&
     ['inactive', 'active', 'revoked'].includes(String(data.licenseStatus)) &&
-    data.maxDevices === 2 &&
+    typeof data.maxDevices === 'number' &&
+    Number.isInteger(data.maxDevices) &&
+    data.maxDevices >= 1 &&
+    data.maxDevices <= 999 &&
     (!('reviewedAt' in data) || data.reviewedAt === null || data.reviewedAt === SERVER_TIME || typeof data.reviewedAt === 'number') &&
     typeof data.reviewedBy === 'string' &&
     data.reviewedBy.length <= 254 &&
@@ -161,7 +170,7 @@ function isValidDeviceSlot(data: DocRecord, userId: string, slotId: string): boo
     hasAllKeys(data, ['userId', 'slotId', 'deviceId', 'label', 'userAgentShort', 'createdAt', 'lastSeenAt']) &&
     hasOnlyKeys(data, ['userId', 'slotId', 'deviceId', 'label', 'userAgentShort', 'createdAt', 'lastSeenAt']) &&
     data.userId === userId &&
-    (slotId === 'slot_1' || slotId === 'slot_2') &&
+    isValidId(slotId) &&
     data.slotId === slotId &&
     typeof data.deviceId === 'string' &&
     data.deviceId.length >= 8 &&
@@ -258,15 +267,19 @@ function evalUserUpdate(
       JSON.stringify(incoming.preferences) === JSON.stringify(existing.preferences)) &&
     affectedKeysOnly(existing, incoming, tier1And2Keys);
 
-  // Tier 3: Licensed owner preferences / profile only
+  // Tier 3: Licensed owner (or verified primary owner) preferences / profile only
   const canLicensedOwnerUpdate =
     isVerifiedOwner(auth, userId) &&
     'accountStatus' in existing &&
-    existing.accountStatus === 'approved' &&
-    'licenseStatus' in existing &&
-    existing.licenseStatus === 'active' &&
     'licenseType' in existing &&
-    existing.licenseType === 'lifetime' &&
+    'licenseStatus' in existing &&
+    'maxDevices' in existing &&
+    'reviewedBy' in existing &&
+    'reviewNote' in existing &&
+    (isAdmin(auth) ||
+      (existing.accountStatus === 'approved' &&
+        existing.licenseStatus === 'active' &&
+        existing.licenseType === 'lifetime')) &&
     incoming.accountStatus === existing.accountStatus &&
     incoming.licenseType === existing.licenseType &&
     incoming.licenseStatus === existing.licenseStatus &&
@@ -283,7 +296,7 @@ function evalUserUpdate(
 }
 
 function evalUserDelete(db: SimDb, auth: AuthToken | null, userId: string): boolean {
-  return isValidId(userId) && isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId);
+  return isValidId(userId) && hasAppAccess(db, auth, userId);
 }
 
 function evalUsersList(auth: AuthToken | null): boolean {
@@ -291,23 +304,35 @@ function evalUsersList(auth: AuthToken | null): boolean {
 }
 
 function evalHabitReadOrWrite(db: SimDb, auth: AuthToken | null, userId: string, habitId: string): boolean {
-  return isValidId(userId) && isValidId(habitId) && isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId);
+  return isValidId(userId) && isValidId(habitId) && hasAppAccess(db, auth, userId);
 }
 
 function evalNoteReadOrWrite(db: SimDb, auth: AuthToken | null, userId: string, noteId: string): boolean {
-  return isValidId(userId) && isValidId(noteId) && isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId);
+  return isValidId(userId) && isValidId(noteId) && hasAppAccess(db, auth, userId);
 }
 
 function evalDailyMetricRead(db: SimDb, auth: AuthToken | null, userId: string, dateKey: string): boolean {
-  return isValidId(userId) && isDateKey(dateKey) && isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId);
+  return isValidId(userId) && isDateKey(dateKey) && hasAppAccess(db, auth, userId);
+}
+
+function evalAppStateReadOrWrite(
+  db: SimDb,
+  auth: AuthToken | null,
+  userId: string,
+  stateKey: string
+): boolean {
+  return (
+    isValidId(userId) &&
+    (stateKey === 'heroBanner' || stateKey === 'calendarPlanner') &&
+    hasAppAccess(db, auth, userId)
+  );
 }
 
 function evalDeviceCreate(db: SimDb, auth: AuthToken | null, userId: string, slotId: string, incoming: DocRecord): boolean {
   return (
     isValidId(userId) &&
     isValidId(slotId) &&
-    isVerifiedOwner(auth, userId) &&
-    hasActiveLicense(db, userId) &&
+    hasAppAccess(db, auth, userId) &&
     isValidDeviceSlot(incoming, userId, slotId) &&
     incoming.userId === auth!.uid &&
     incoming.createdAt === SERVER_TIME &&
@@ -322,8 +347,7 @@ function evalDeviceUpdate(db: SimDb, auth: AuthToken | null, userId: string, slo
   return (
     isValidId(userId) &&
     isValidId(slotId) &&
-    isVerifiedOwner(auth, userId) &&
-    hasActiveLicense(db, userId) &&
+    hasAppAccess(db, auth, userId) &&
     isValidDeviceSlot(incoming, userId, slotId) &&
     incoming.userId === existing.userId &&
     incoming.slotId === existing.slotId &&
@@ -344,7 +368,7 @@ function evalDeviceDelete(
   return (
     isValidId(userId) &&
     isValidId(slotId) &&
-    (isAdmin(auth) || (isVerifiedOwner(auth, userId) && hasActiveLicense(db, userId) && atomicUserDeleted))
+    (isAdmin(auth) || (hasAppAccess(db, auth, userId) && atomicUserDeleted))
   );
 }
 
@@ -386,10 +410,14 @@ describe('Firestore config & rules static contract', () => {
     expect(firebaseTs).toContain('ai-studio-e4d41b65-50be-4a43-bb17-5d3c4f4bae01');
   });
 
-  it('keeps firestore.rules hardened for admin email, pending default, 2-device cap, and immutable audit logs', () => {
+  it('keeps firestore.rules hardened for verified primary owner direct access, unlimited devices, appState sync, pending default, and immutable audit logs', () => {
     const rules = fs.readFileSync(RULES_PATH, 'utf8');
     expect(rules).toContain("request.auth.token.email.lower() == 'afnanva59@gmail.com'");
-    expect(rules).toContain("slotId in ['slot_1', 'slot_2']");
+    expect(rules).not.toContain("slotId in ['slot_1', 'slot_2']");
+    expect(rules).toContain('hasAppAccess(userId)');
+    expect(rules).toContain('match /appState/{stateKey}');
+    expect(rules).toContain('isValidHeroBannerState(');
+    expect(rules).toContain('isValidCalendarPlannerState(');
     expect(rules).toContain('allow update, delete: if false;');
     expect(rules).toContain('allow list: if isAdmin();');
     expect(rules).toContain("incoming().accountStatus == 'pending'");
@@ -403,7 +431,7 @@ describe('Firestore config & rules static contract', () => {
   });
 });
 
-describe('Firestore Security Rules Simulation (7 required scenarios)', () => {
+describe('Firestore Security Rules Simulation (8 required scenarios)', () => {
   const defaultPrefs = { theme: 'light', locale: 'ar', weekStartsOn: 6, colorTheme: 'sky_mist' };
 
   it('1. New user: defaults strictly to pending/inactive, cannot self-approve, cannot access app data', () => {
@@ -712,7 +740,7 @@ describe('Firestore Security Rules Simulation (7 required scenarios)', () => {
     expect(evalNoteReadOrWrite(db, susAuth, 'u_sus', 'n1')).toBe(false);
   });
 
-  it('6. Admin (afnanva59@gmail.com): operates Admin Dashboard without regular license; audit logs immutable', () => {
+  it('6. Verified primary owner (afnanva59@gmail.com) gets direct app access without approval; unverified stays blocked; audit logs immutable', () => {
     const db = createEmptyDb();
     const unverifiedAdmin: AuthToken = {
       uid: 'u_admin',
@@ -730,7 +758,7 @@ describe('Firestore Security Rules Simulation (7 required scenarios)', () => {
       email_verified: true,
     };
 
-    // Admin has ONLY a pending personal profile (no regular active license)
+    // Primary owner profile starts with pending/inactive by rule create contract
     db.users.set('u_admin', {
       uid: 'u_admin',
       displayName: 'أفنان',
@@ -764,11 +792,22 @@ describe('Firestore Security Rules Simulation (7 required scenarios)', () => {
       updatedAt: 1700000000,
     });
 
-    // Unverified email cannot act as Admin
+    // Unverified email cannot act as owner or access tracker
     expect(evalUsersList(unverifiedAdmin)).toBe(false);
     expect(evalAdminLogReadOrList(unverifiedAdmin)).toBe(false);
+    expect(evalHabitReadOrWrite(db, unverifiedAdmin, 'u_admin', 'h1')).toBe(false);
 
-    // Verified Admin CAN enter Admin Dashboard & approve without active user license
+    // Verified afnanva59@gmail.com enters app & syncs habits/appState/preferences directly without waiting for approved
+    expect(evalHabitReadOrWrite(db, verifiedAdmin, 'u_admin', 'h1')).toBe(true);
+    expect(evalAppStateReadOrWrite(db, verifiedAdmin, 'u_admin', 'heroBanner')).toBe(true);
+    expect(
+      evalUserUpdate(db, verifiedAdmin, 'u_admin', {
+        preferences: { ...defaultPrefs, theme: 'dark' },
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(true);
+
+    // Cross-account operations still follow hardened rules & audit logs stay immutable
     expect(evalUsersList(verifiedAdmin)).toBe(true);
     expect(evalAdminLogReadOrList(verifiedAdmin)).toBe(true);
     expect(
@@ -784,7 +823,6 @@ describe('Firestore Security Rules Simulation (7 required scenarios)', () => {
       })
     ).toBe(true);
 
-    // Audit log create allowed ONLY for Admin; update/delete NEVER allowed (false for everyone)
     const logPayload: DocRecord = {
       targetUid: 'u_regular',
       targetEmail: 'regular@example.com',
@@ -801,19 +839,16 @@ describe('Firestore Security Rules Simulation (7 required scenarios)', () => {
     };
     expect(evalAdminLogCreate(regularUser, 'log_1', logPayload)).toBe(false);
     expect(evalAdminLogCreate(verifiedAdmin, 'log_1', logPayload)).toBe(true);
-
-    // Admin CANNOT use personal tracker until activating own tracker account!
-    expect(evalHabitReadOrWrite(db, verifiedAdmin, 'u_admin', 'h1')).toBe(false);
   });
 
-  it('7. Third device & slot protection: max 2 devices, cannot create slot_3, swap deviceId, or self-delete slots', () => {
+  it('7. Unlimited devices per verified account allowed; deviceId hijacking blocked; atomic account deletion removes all devices', () => {
     const db = createEmptyDb();
     const owner: AuthToken = { uid: 'u_dev', email: 'dev@example.com', email_verified: true };
     const admin: AuthToken = { uid: 'u_admin', email: 'afnanva59@gmail.com', email_verified: true };
 
     db.users.set('u_dev', {
       uid: 'u_dev',
-      displayName: 'جهازين',
+      displayName: 'عدة أجهزة',
       email: 'dev@example.com',
       photoURL: '',
       preferences: defaultPrefs,
@@ -828,60 +863,88 @@ describe('Firestore Security Rules Simulation (7 required scenarios)', () => {
       updatedAt: 1700000000,
     });
 
-    const slot1: DocRecord = {
+    const dev1: DocRecord = {
       userId: 'u_dev',
-      slotId: 'slot_1',
+      slotId: 'dev_first_123456',
       deviceId: 'dev_first_123456',
       label: 'Mac • Chrome',
       userAgentShort: 'Mac',
       createdAt: SERVER_TIME,
       lastSeenAt: SERVER_TIME,
     };
-    const slot2: DocRecord = {
+    const dev2: DocRecord = {
       userId: 'u_dev',
-      slotId: 'slot_2',
+      slotId: 'dev_second_12345',
       deviceId: 'dev_second_12345',
       label: 'iPhone • Safari',
       userAgentShort: 'iPhone',
       createdAt: SERVER_TIME,
       lastSeenAt: SERVER_TIME,
     };
+    const dev3: DocRecord = {
+      userId: 'u_dev',
+      slotId: 'dev_third_999999',
+      deviceId: 'dev_third_999999',
+      label: 'iPad • Safari',
+      userAgentShort: 'iPad',
+      createdAt: SERVER_TIME,
+      lastSeenAt: SERVER_TIME,
+    };
 
-    expect(evalDeviceCreate(db, owner, 'u_dev', 'slot_1', slot1)).toBe(true);
-    db.devices.set('u_dev/slot_1', slot1);
-    expect(evalDeviceCreate(db, owner, 'u_dev', 'slot_2', slot2)).toBe(true);
-    db.devices.set('u_dev/slot_2', slot2);
+    expect(evalDeviceCreate(db, owner, 'u_dev', 'dev_first_123456', dev1)).toBe(true);
+    db.devices.set('u_dev/dev_first_123456', dev1);
+    expect(evalDeviceCreate(db, owner, 'u_dev', 'dev_second_12345', dev2)).toBe(true);
+    db.devices.set('u_dev/dev_second_12345', dev2);
 
-    // 3rd device slot (slot_3) strictly denied!
-    expect(
-      evalDeviceCreate(db, owner, 'u_dev', 'slot_3', {
-        ...slot1,
-        slotId: 'slot_3',
-        deviceId: 'dev_third_999999',
-      })
-    ).toBe(false);
+    // 3rd, 4th, etc. devices on the same verified account succeed cleanly!
+    expect(evalDeviceCreate(db, owner, 'u_dev', 'dev_third_999999', dev3)).toBe(true);
+    db.devices.set('u_dev/dev_third_999999', dev3);
 
     // Heartbeat update allowed without changing deviceId
     expect(
-      evalDeviceUpdate(db, owner, 'u_dev', 'slot_1', {
+      evalDeviceUpdate(db, owner, 'u_dev', 'dev_first_123456', {
         label: 'Mac • Chrome',
         lastSeenAt: SERVER_TIME,
       })
     ).toBe(true);
 
-    // Hijacking slot_1 with a 3rd deviceId strictly denied!
+    // Hijacking an existing device record with another deviceId strictly denied!
     expect(
-      evalDeviceUpdate(db, owner, 'u_dev', 'slot_1', {
-        deviceId: 'dev_third_999999',
+      evalDeviceUpdate(db, owner, 'u_dev', 'dev_first_123456', {
+        deviceId: 'dev_hijack_99999',
         lastSeenAt: SERVER_TIME,
       })
     ).toBe(false);
 
-    // Owner cannot delete slot_1 independently while keeping account!
-    expect(evalDeviceDelete(db, owner, 'u_dev', 'slot_1', false)).toBe(false);
-    // Owner can delete slot_1 ONLY atomically with user deletion
-    expect(evalDeviceDelete(db, owner, 'u_dev', 'slot_1', true)).toBe(true);
-    // Admin can delete/reset any device slot
-    expect(evalDeviceDelete(db, admin, 'u_dev', 'slot_1', false)).toBe(true);
+    // Owner cannot delete device doc independently while keeping account!
+    expect(evalDeviceDelete(db, owner, 'u_dev', 'dev_first_123456', false)).toBe(false);
+    // Owner can delete device docs ONLY atomically with user deletion
+    expect(evalDeviceDelete(db, owner, 'u_dev', 'dev_first_123456', true)).toBe(true);
+    // Admin can delete/reset any device record
+    expect(evalDeviceDelete(db, admin, 'u_dev', 'dev_first_123456', false)).toBe(true);
+  });
+
+  it('8. Synced appState (heroBanner & calendarPlanner) gated strictly by hasAppAccess', () => {
+    const db = createEmptyDb();
+    const pendingUser: AuthToken = { uid: 'u_pend', email: 'pend@example.com', email_verified: true };
+    const approvedUser: AuthToken = { uid: 'u_ok', email: 'ok@example.com', email_verified: true };
+    db.users.set('u_pend', {
+      uid: 'u_pend',
+      accountStatus: 'pending',
+      licenseStatus: 'inactive',
+      licenseType: 'none',
+    });
+    db.users.set('u_ok', {
+      uid: 'u_ok',
+      accountStatus: 'approved',
+      licenseStatus: 'active',
+      licenseType: 'lifetime',
+    });
+
+    expect(evalAppStateReadOrWrite(db, pendingUser, 'u_pend', 'heroBanner')).toBe(false);
+    expect(evalAppStateReadOrWrite(db, approvedUser, 'u_ok', 'heroBanner')).toBe(true);
+    expect(evalAppStateReadOrWrite(db, approvedUser, 'u_ok', 'calendarPlanner')).toBe(true);
+    expect(evalAppStateReadOrWrite(db, approvedUser, 'u_ok', 'arbitraryKey')).toBe(false);
+    expect(evalAppStateReadOrWrite(db, approvedUser, 'u_pend', 'heroBanner')).toBe(false);
   });
 });

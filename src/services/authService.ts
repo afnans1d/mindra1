@@ -29,16 +29,12 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
-import {
-  clearAllCalendarPlannerStores,
-  clearCalendarPlannerStore,
-} from '../lib/calendarPlannerStorage';
+import { clearCalendarPlannerStore } from '../lib/calendarPlannerStorage';
 import { auth, db, ensureFirestoreOnline, googleProvider } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreError';
-import { DEFAULT_COLOR_THEME, isValidColorThemeId } from '../lib/themePalettes';
+import { DEFAULT_COLOR_THEME } from '../lib/themePalettes';
 import {
-  clearAllTourSeenFlags,
-  clearAllUserStores,
+  clearAllMindraBrowserData,
   clearTourSeenOnce,
   clearUserLocalStore,
   setActiveStorageUid,
@@ -48,7 +44,7 @@ import {
   sanitizeLegacyPreferences,
 } from './legacyProfileHelper';
 import {
-  isProfileApprovedAndLicensed,
+  hasFullAppAccess,
   type AccountStatus,
   type LicenseStatus,
   type LicenseType,
@@ -132,7 +128,7 @@ export async function signOutUser(uid?: string): Promise<void> {
   if (uid) {
     clearUserLocalStore(uid);
   }
-  clearAllUserStores();
+  clearAllMindraBrowserData();
   setActiveStorageUid(null);
   if (auth) {
     await signOut(auth);
@@ -252,7 +248,7 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
 
     if (
       user.emailVerified &&
-      isProfileApprovedAndLicensed(mapped) &&
+      hasFullAppAccess(user, mapped) &&
       (mapped.photoURL !== String(data.photoURL || '') ||
         mapped.email !== String(data.email || ''))
     ) {
@@ -321,14 +317,22 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
 export function subscribeUserProfile(
   user: User,
   onProfile: (profile: UserProfile) => void,
-  onError?: (error: unknown) => void
+  onError?: (error: unknown) => void,
+  onDeleted?: () => void
 ): () => void {
   if (!db) return () => {};
   const ref = doc(db, 'users', user.uid);
+  let sawExistingDoc = false;
   return onSnapshot(
     ref,
     (snap) => {
-      if (!snap.exists()) return;
+      if (!snap.exists()) {
+        if (sawExistingDoc && !snap.metadata.fromCache) {
+          onDeleted?.();
+        }
+        return;
+      }
+      sawExistingDoc = true;
       onProfile(mapDocToUserProfile(user, snap.data() as Record<string, unknown>));
     },
     (error) => {
@@ -424,6 +428,7 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
       'notes',
       'dailyMetrics',
       'monthlyGoals',
+      'appState',
     ] as const;
 
     for (const colName of subcollections) {
@@ -451,7 +456,7 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
         }
       } catch (error) {
         const code = getAuthErrorCode(error).toLowerCase();
-        if (code !== 'not-found') {
+        if (code !== 'not-found' && !code.includes('permission-denied')) {
           handleFirestoreError(error, OperationType.DELETE, colPath);
         }
       }
@@ -477,7 +482,7 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
       await userDeleteBatch.commit();
     } catch (error) {
       const code = getAuthErrorCode(error).toLowerCase();
-      if (code !== 'not-found') {
+      if (code !== 'not-found' && !code.includes('permission-denied')) {
         handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
       }
     }
@@ -497,11 +502,9 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
   }
 
   clearUserLocalStore(uid);
-  clearAllUserStores();
   clearCalendarPlannerStore(uid);
-  clearAllCalendarPlannerStores();
   clearTourSeenOnce(uid);
-  clearAllTourSeenFlags();
+  clearAllMindraBrowserData();
   setActiveStorageUid(null);
 
   if (auth) {

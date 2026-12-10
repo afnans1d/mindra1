@@ -3,11 +3,13 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  type DocumentData,
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -29,6 +31,25 @@ function tsToIso(value: unknown): string | undefined {
   return undefined;
 }
 
+function mapNoteDoc(id: string, uid: string, data: DocumentData): JournalNote {
+  return {
+    id,
+    userId: String(data.userId || uid),
+    title: String(data.title || ''),
+    content: String(data.content || ''),
+    dateKey: String(data.dateKey || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+function sortNotes(items: JournalNote[]): JournalNote[] {
+  return items.sort((a, b) => {
+    if (a.dateKey !== b.dateKey) return a.dateKey > b.dateKey ? -1 : 1;
+    return (b.updatedAt || '') > (a.updatedAt || '') ? 1 : -1;
+  });
+}
+
 export async function fetchNotes(uid: string): Promise<JournalNote[]> {
   if (!db) return [];
   const path = `users/${uid}/notes`;
@@ -36,25 +57,32 @@ export async function fetchNotes(uid: string): Promise<JournalNote[]> {
     const snap = await getDocs(
       query(collection(db, 'users', uid, 'notes'), where('userId', '==', uid))
     );
-    const items: JournalNote[] = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        userId: String(data.userId || uid),
-        title: String(data.title || ''),
-        content: String(data.content || ''),
-        dateKey: String(data.dateKey || ''),
-        createdAt: tsToIso(data.createdAt),
-        updatedAt: tsToIso(data.updatedAt),
-      };
-    });
-    return items.sort((a, b) => {
-      if (a.dateKey !== b.dateKey) return a.dateKey > b.dateKey ? -1 : 1;
-      return (b.updatedAt || '') > (a.updatedAt || '') ? 1 : -1;
-    });
+    return sortNotes(snap.docs.map((d) => mapNoteDoc(d.id, uid, d.data())));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeNotes(
+  uid: string,
+  onData: (notes: JournalNote[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const q = query(collection(db, 'users', uid, 'notes'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        sortNotes(
+          snap.docs.map((d) => mapNoteDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' })))
+        )
+      );
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
 }
 
 export async function createNote(
@@ -122,6 +150,23 @@ export async function deleteNote(uid: string, noteId: string): Promise<void> {
   }
 }
 
+function mapDailyMetricDoc(id: string, uid: string, data: DocumentData): DailyMetric {
+  return {
+    id,
+    userId: String(data.userId || uid),
+    dateKey: String(data.dateKey || id),
+    mood: (data.mood as MoodType) || '',
+    energyLevel: (data.energyLevel as EnergyLevel) || '',
+    stressLevel: (data.stressLevel as StressLevel) || '',
+    gratitudeItems: Array.isArray(data.gratitudeItems)
+      ? (data.gratitudeItems as GratitudeItem[])
+      : [],
+    moments: Array.isArray(data.moments) ? (data.moments as MomentItem[]) : [],
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
 export async function fetchDailyMetrics(uid: string): Promise<DailyMetric[]> {
   if (!db) return [];
   const path = `users/${uid}/dailyMetrics`;
@@ -129,26 +174,32 @@ export async function fetchDailyMetrics(uid: string): Promise<DailyMetric[]> {
     const snap = await getDocs(
       query(collection(db, 'users', uid, 'dailyMetrics'), where('userId', '==', uid))
     );
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        userId: String(data.userId || uid),
-        dateKey: String(data.dateKey || d.id),
-        mood: (data.mood as MoodType) || '',
-        energyLevel: (data.energyLevel as EnergyLevel) || '',
-        stressLevel: (data.stressLevel as StressLevel) || '',
-        gratitudeItems: Array.isArray(data.gratitudeItems)
-          ? (data.gratitudeItems as GratitudeItem[])
-          : [],
-        moments: Array.isArray(data.moments) ? (data.moments as MomentItem[]) : [],
-        createdAt: tsToIso(data.createdAt),
-        updatedAt: tsToIso(data.updatedAt),
-      };
-    });
+    return snap.docs.map((d) => mapDailyMetricDoc(d.id, uid, d.data()));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeDailyMetrics(
+  uid: string,
+  onData: (metrics: DailyMetric[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const q = query(collection(db, 'users', uid, 'dailyMetrics'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) =>
+          mapDailyMetricDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' }))
+        )
+      );
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
 }
 
 export async function saveDailyMetric(

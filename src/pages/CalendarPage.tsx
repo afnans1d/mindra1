@@ -24,9 +24,7 @@ import {
   getSwatchHarmony,
   hasDayPlanContent,
   hexToRgba,
-  loadCalendarPlannerStore,
   resolveStickerEmoji,
-  saveCalendarPlannerStore,
   strokeToSvgPath,
   type CalendarDayPlan,
   type CalendarPlannerStore,
@@ -56,19 +54,22 @@ const TODO_HIGHLIGHT_CYCLE = [
 ] as const;
 
 export const CalendarPage: React.FC = () => {
-  const { user, profile } = useAuth();
+  const { profile } = useAuth();
   const { theme } = useTheme();
   const { locale, isRtl, t } = useLocale();
-  const { notes, dailyMetrics } = useMindraData();
+  const {
+    notes,
+    dailyMetrics,
+    calendarPlanner: store,
+    updateCalendarPlanner: updateStore,
+  } = useMindraData();
 
   const isDark = theme === 'dark';
-  const uid = user?.uid ?? null;
   const weekStartsOn = profile?.preferences.weekStartsOn ?? 6;
   const todayKey = toLocalDateKey();
   const todayMonthKey = toLocalMonthKey();
   const todayHijri = useMemo(() => getHijriParts(todayKey), [todayKey]);
 
-  const [store, setStore] = useState<CalendarPlannerStore>(() => loadCalendarPlannerStore(uid));
   const [gregorianMonthKey, setGregorianMonthKey] = useState<string>(todayMonthKey);
   const [hijriCursor, setHijriCursor] = useState<{ year: number; month: number }>({
     year: todayHijri.year,
@@ -81,10 +82,6 @@ export const CalendarPage: React.FC = () => {
   const [newTodoText, setNewTodoText] = useState('');
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setStore(loadCalendarPlannerStore(uid));
-  }, [uid]);
 
   useEffect(() => {
     if (!modeMenuOpen) return;
@@ -105,14 +102,6 @@ export const CalendarPage: React.FC = () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [modeMenuOpen]);
-
-  const updateStore = (updater: (prev: CalendarPlannerStore) => CalendarPlannerStore) => {
-    setStore((prev) => {
-      const next = updater(prev);
-      saveCalendarPlannerStore(uid, next);
-      return next;
-    });
-  };
 
   const mode = store.mode;
 

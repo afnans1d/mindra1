@@ -1,7 +1,12 @@
 import type { SyncStatus } from '../../types/user';
 import { readUserStore, writeUserStore } from './offlineStore';
 
-export type PendingMutationKind = 'habit_entry_set' | 'habit_entry_delete' | 'daily_metric_upsert';
+export type PendingMutationKind =
+  | 'habit_entry_set'
+  | 'habit_entry_delete'
+  | 'daily_metric_upsert'
+  | 'hero_banner_set'
+  | 'calendar_planner_set';
 
 export interface PendingMutation {
   id: string; // Deterministic dedup key

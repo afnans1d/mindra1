@@ -1,3 +1,8 @@
+import {
+  clearAllCalendarPlannerStores,
+  clearCalendarPlannerStore,
+} from '../calendarPlannerStorage';
+
 /**
  * UID-isolated local storage cache & pending draft/mutation store.
  * Guarantees strict isolation between accounts on the same browser.
@@ -16,6 +21,8 @@ export function setActiveStorageUid(uid: string | null): void {
     const prevUid = window.localStorage.getItem(ACTIVE_UID_KEY);
     if (prevUid && prevUid !== uid) {
       clearUserLocalStore(prevUid);
+      clearCalendarPlannerStore(prevUid);
+      clearTourSeenOnce(prevUid);
     }
     if (uid) {
       window.localStorage.setItem(ACTIVE_UID_KEY, uid);
@@ -138,6 +145,33 @@ export function clearAllTourSeenFlags(): void {
     for (const k of toRemove) {
       window.localStorage.removeItem(k);
     }
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearAllMindraBrowserData(): void {
+  clearAllUserStores();
+  clearAllCalendarPlannerStores();
+  clearAllTourSeenFlags();
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem('mindra:device_id:v1');
+    const extraKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && (k.startsWith('mindra:') || k.startsWith('mindra_'))) {
+        extraKeys.push(k);
+      }
+    }
+    for (const k of extraKeys) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore
+  }
+  try {
+    window.sessionStorage?.clear();
   } catch {
     // Ignore
   }
