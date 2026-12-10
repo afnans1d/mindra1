@@ -363,7 +363,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if canUpdateUser(userId);
+      allow update: if resource != null && canUpdateUser(userId);
 
       allow delete: if isValidId(userId) && isVerifiedOwner(userId) && hasActiveLicense(userId);
 
@@ -441,7 +441,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && habitExists(userId, incoming().habitId);
 
-        allow update: if isValidId(userId) && isValidId(entryId)
+        allow update: if resource != null && isValidId(userId) && isValidId(entryId)
           && isVerifiedOwner(userId)
           && hasActiveLicense(userId)
           && isValidHabitEntry(incoming(), userId, entryId)
