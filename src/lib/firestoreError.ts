@@ -1,3 +1,7 @@
+import {
+  AccountDeletionStageError,
+  DELETION_STAGE_LABELS,
+} from './accountDeletionState';
 import { auth } from './firebase';
 
 export enum OperationType {
@@ -53,6 +57,14 @@ export function handleFirestoreError(
 }
 
 export function toArabicErrorMessage(error: unknown): string {
+  if (error instanceof AccountDeletionStageError) {
+    const stageLabel = DELETION_STAGE_LABELS[error.stage]?.ar || error.stage;
+    if (error.message && error.message.trim().length > 0) {
+      return `فشل حذف الحساب في مرحلة «${stageLabel}»: ${error.message}`;
+    }
+    return `فشل حذف الحساب في مرحلة «${stageLabel}» (${error.code || 'error'}).`;
+  }
+
   const raw = error instanceof Error ? error.message : String(error);
   const code = (error as { code?: string } | null)?.code ?? '';
 
@@ -87,7 +99,11 @@ export function toArabicErrorMessage(error: unknown): string {
   ) {
     return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
   }
-  if (code.includes('auth/too-many-requests')) {
+  if (
+    code.includes('auth/too-many-requests') ||
+    code.includes('rate-limit/too-many-requests') ||
+    code.includes('resource-exhausted')
+  ) {
     return 'محاولات كثيرة متتالية. انتظر قليلًا ثم حاول مرة أخرى.';
   }
   if (code.includes('auth/user-mismatch')) {
@@ -95,6 +111,24 @@ export function toArabicErrorMessage(error: unknown): string {
   }
   if (code.includes('auth/requires-recent-login')) {
     return 'لأسباب أمنية، يرجى إعادة تسجيل الدخول حديثًا ثم تنفيذ حذف الحساب.';
+  }
+  if (code.includes('auth/unresolved-deletion-state')) {
+    return 'توجد عملية حذف حساب سابقة غير محسومة لهذا البريد الإلكتروني. يجب استكمالها وإغلاقها قبل إعادة التسجيل أو استخدام البريد.';
+  }
+  if (code.includes('deletion-record/already-closed')) {
+    return 'تم إغلاق سجل عملية الحذف مسبقًا ولا يمكن إعادة استخدامه.';
+  }
+  if (code.includes('firestore/delete-incomplete')) {
+    return 'تعذر استكمال حذف جميع بيانات الحساب السحابية؛ بقي جزء من البيانات محفوظًا، لذا لم يتم إغلاق عملية الحذف.';
+  }
+  if (code.includes('storage/delete-incomplete')) {
+    return 'تعذر استكمال حذف جميع ملفات الحساب من التخزين السحابي؛ لا تزال بعض الملفات موجودة، لذا لم يتم إغلاق عملية الحذف.';
+  }
+  if (code.includes('deletion-lock/uid-mismatch') || code.includes('deletion-lock/email-mismatch')) {
+    return 'أقفال الحذف النشطة مفقودة أو لا تطابق العملية الحالية؛ تم رفض إغلاق سجل الحذف حفاظًا على سلامة الحساب.';
+  }
+  if (code.includes('functions/unavailable') || raw.includes('functions/unavailable')) {
+    return 'خدمة التحقق الخادمية غير متاحة حاليًا. تعذر إتمام العملية حرصًا على أمان الحساب.';
   }
   if (raw.toLowerCase().includes('quota exceeded')) {
     return 'تم بلوغ الحصة المجانية اليومية لخطة Spark. تتجدد الحصة في اليوم التالي.';

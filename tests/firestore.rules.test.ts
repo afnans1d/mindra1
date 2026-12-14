@@ -1,10 +1,7 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   assertFails,
   assertSucceeds,
-  initializeTestEnvironment,
-  type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
   collection,
@@ -23,9 +20,12 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { MINDRA_FIRESTORE_DATABASE_ID } from '../src/lib/firebase';
+import { createNamedEmulatorHarness, type NamedEmulatorHarness } from './emulatorHelpers';
 
-const PROJECT_ID = 'mindra-490a6';
-const RULES_PATH = path.resolve(__dirname, '../firestore.rules');
+function sha256LowerHex(value: string): string {
+  return crypto.createHash('sha256').update(value.toLowerCase(), 'utf8').digest('hex');
+}
 
 const DEFAULT_PREFS = {
   theme: 'light',
@@ -34,41 +34,38 @@ const DEFAULT_PREFS = {
   colorTheme: 'sky_mist',
 };
 
-let testEnv: RulesTestEnvironment;
+let harness: NamedEmulatorHarness;
 
 beforeAll(async () => {
-  testEnv = await initializeTestEnvironment({
-    projectId: PROJECT_ID,
-    firestore: {
-      rules: fs.readFileSync(RULES_PATH, 'utf8'),
-      host: '127.0.0.1',
-      port: 8080,
-    },
-  });
+  harness = await createNamedEmulatorHarness();
 });
 
 beforeEach(async () => {
-  await testEnv.clearFirestore();
+  await harness.clearFirestore();
 });
 
 afterAll(async () => {
-  await testEnv.cleanup();
+  await harness.cleanup();
 });
 
 describe('Official Firebase Emulator Firestore Rules Tests', () => {
+  it('0. Connects strictly to the named Firestore database used by the app (not default)', () => {
+    const sampleDb = harness.unauthenticatedFirestore() as unknown as {
+      _databaseId?: { database?: string };
+    };
+    expect(harness.databaseId).toBe(MINDRA_FIRESTORE_DATABASE_ID);
+    expect(sampleDb._databaseId?.database).toBe(MINDRA_FIRESTORE_DATABASE_ID);
+  });
+
   it('1. New user defaults strictly to pending/inactive, cannot self-approve or write/sync, and gains access after Admin approval', async () => {
-    const newDb = testEnv
-      .authenticatedContext('u_new', {
-        email: 'new@example.com',
-        email_verified: true,
-      })
-      .firestore();
-    const adminDb = testEnv
-      .authenticatedContext('u_admin', {
-        email: 'afnanva59@gmail.com',
-        email_verified: true,
-      })
-      .firestore();
+    const newDb = harness.authenticatedFirestore('u_new', {
+      email: 'new@example.com',
+      email_verified: true,
+    });
+    const adminDb = harness.authenticatedFirestore('u_admin', {
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    });
 
     await assertSucceeds(
       setDoc(doc(newDb, 'users', 'u_new'), {
@@ -156,8 +153,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
   });
 
   it('2. Legacy user preserves existing/null fields, supports safe Tier 2 pending backfill, blocks self-grant/overwrite, and recovers old data after Admin approval', async () => {
-    await testEnv.withSecurityRulesDisabled(async (adminDb) => {
-      const db = adminDb.firestore();
+    await harness.withSecurityRulesDisabled(async (db) => {
       // Legacy doc A: missing license fields, null photoURL/createdAt, partial preferences (for Admin batch approval test)
       await setDoc(doc(db, 'users', 'u_legacy'), {
         uid: 'u_legacy',
@@ -196,15 +192,18 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       });
     });
 
-    const legacyDb = testEnv
-      .authenticatedContext('u_legacy', { email: 'legacy@example.com', email_verified: true })
-      .firestore();
-    const legacySelfDb = testEnv
-      .authenticatedContext('u_legacy_self', { email: 'legacyself@example.com', email_verified: true })
-      .firestore();
-    const adminDb = testEnv
-      .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: true })
-      .firestore();
+    const legacyDb = harness.authenticatedFirestore('u_legacy', {
+      email: 'legacy@example.com',
+      email_verified: true,
+    });
+    const legacySelfDb = harness.authenticatedFirestore('u_legacy_self', {
+      email: 'legacyself@example.com',
+      email_verified: true,
+    });
+    const adminDb = harness.authenticatedFirestore('u_admin', {
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    });
 
     // Blocked from reading old habits & blocked from self-approving via Tier 2
     await assertFails(
@@ -312,8 +311,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
   });
 
   it('3. Rejected, suspended, and revoked accounts cannot read/write/sync, modify devices, or delete preserved data, and recover on reactivation', async () => {
-    await testEnv.withSecurityRulesDisabled(async (ctx) => {
-      const db = ctx.firestore();
+    await harness.withSecurityRulesDisabled(async (db) => {
       for (const item of [
         { uid: 'u_rej', accountStatus: 'rejected', licenseType: 'none', licenseStatus: 'inactive' },
         { uid: 'u_sus', accountStatus: 'suspended', licenseType: 'lifetime', licenseStatus: 'active' },
@@ -355,18 +353,22 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       }
     });
 
-    const rejDb = testEnv
-      .authenticatedContext('u_rej', { email: 'u_rej@example.com', email_verified: true })
-      .firestore();
-    const susDb = testEnv
-      .authenticatedContext('u_sus', { email: 'u_sus@example.com', email_verified: true })
-      .firestore();
-    const revDb = testEnv
-      .authenticatedContext('u_rev', { email: 'u_rev@example.com', email_verified: true })
-      .firestore();
-    const adminDb = testEnv
-      .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: true })
-      .firestore();
+    const rejDb = harness.authenticatedFirestore('u_rej', {
+      email: 'u_rej@example.com',
+      email_verified: true,
+    });
+    const susDb = harness.authenticatedFirestore('u_sus', {
+      email: 'u_sus@example.com',
+      email_verified: true,
+    });
+    const revDb = harness.authenticatedFirestore('u_rev', {
+      email: 'u_rev@example.com',
+      email_verified: true,
+    });
+    const adminDb = harness.authenticatedFirestore('u_admin', {
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    });
 
     for (const [uid, clientDb] of [
       ['u_rej', rejDb],
@@ -434,8 +436,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
   });
 
   it('4. Admin afnanva59@gmail.com accesses Admin Dashboard without regular license; unverified Admin email is strictly rejected; audit logs stay immutable', async () => {
-    await testEnv.withSecurityRulesDisabled(async (ctx) => {
-      const db = ctx.firestore();
+    await harness.withSecurityRulesDisabled(async (db) => {
       await setDoc(doc(db, 'users', 'u_admin'), {
         uid: 'u_admin',
         displayName: 'أفنان',
@@ -471,9 +472,10 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     });
 
     // Unverified Admin email MUST NOT gain any Admin privilege
-    const unverifiedAdminDb = testEnv
-      .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: false })
-      .firestore();
+    const unverifiedAdminDb = harness.authenticatedFirestore('u_admin', {
+      email: 'afnanva59@gmail.com',
+      email_verified: false,
+    });
     await assertFails(getDocs(query(collection(unverifiedAdminDb, 'users'), limit(500))));
     await assertFails(getDocs(collection(unverifiedAdminDb, 'adminReviewLogs')));
     await assertFails(
@@ -504,9 +506,10 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
 
-    const adminDb = testEnv
-      .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: true })
-      .firestore();
+    const adminDb = harness.authenticatedFirestore('u_admin', {
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    });
 
     // Unfiltered Admin list queries succeed cleanly
     await assertSucceeds(getDocs(query(collection(adminDb, 'users'), limit(500))));
@@ -556,8 +559,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
   });
 
   it('5. Unlimited devices allowed on same verified account, deviceId hijacking blocked, Admin device reset allowed, and atomic account+devices deletion works cleanly', async () => {
-    await testEnv.withSecurityRulesDisabled(async (ctx) => {
-      const db = ctx.firestore();
+    await harness.withSecurityRulesDisabled(async (db) => {
       await setDoc(doc(db, 'users', 'u_ok'), {
         uid: 'u_ok',
         displayName: 'مفعّل',
@@ -576,12 +578,14 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       });
     });
 
-    const ownerDb = testEnv
-      .authenticatedContext('u_ok', { email: 'ok@example.com', email_verified: true })
-      .firestore();
-    const adminDb = testEnv
-      .authenticatedContext('u_admin', { email: 'afnanva59@gmail.com', email_verified: true })
-      .firestore();
+    const ownerDb = harness.authenticatedFirestore('u_ok', {
+      email: 'ok@example.com',
+      email_verified: true,
+    });
+    const adminDb = harness.authenticatedFirestore('u_admin', {
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    });
 
     await assertSucceeds(
       setDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456'), {
@@ -653,8 +657,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     batch.delete(doc(ownerDb, 'users', 'u_ok'));
     await assertSucceeds(batch.commit());
 
-    await testEnv.withSecurityRulesDisabled(async (ctx) => {
-      const db = ctx.firestore();
+    await harness.withSecurityRulesDisabled(async (db) => {
       expect((await getDoc(doc(db, 'users', 'u_ok', 'devices', 'dev_one_123456'))).exists()).toBe(false);
       expect((await getDoc(doc(db, 'users', 'u_ok', 'devices', 'dev_two_123456'))).exists()).toBe(false);
       expect((await getDoc(doc(db, 'users', 'u_ok'))).exists()).toBe(false);
@@ -662,8 +665,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
   });
 
   it('6. Unauthenticated & unverified users blocked cleanly (even without existing /users/{uid} doc) and strict cross-user isolation enforced', async () => {
-    await testEnv.withSecurityRulesDisabled(async (ctx) => {
-      const db = ctx.firestore();
+    await harness.withSecurityRulesDisabled(async (db) => {
       for (const uid of ['u_a', 'u_b']) {
         await setDoc(doc(db, 'users', uid), {
           uid,
@@ -709,16 +711,17 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     });
 
     // Unauthenticated client blocked on all collections (including when user doc does not exist)
-    const anonDb = testEnv.unauthenticatedContext().firestore();
+    const anonDb = harness.unauthenticatedFirestore();
     await assertFails(getDoc(doc(anonDb, 'users', 'u_missing')));
     await assertFails(getDoc(doc(anonDb, 'users', 'u_missing', 'habits', 'h1')));
     await assertFails(getDoc(doc(anonDb, 'users', 'u_b')));
     await assertFails(getDocs(collection(anonDb, 'adminReviewLogs')));
 
     // Signed-in user with unverified email cannot create profile or access subcollections/devices
-    const unverifiedDb = testEnv
-      .authenticatedContext('u_unverified', { email: 'unverified@example.com', email_verified: false })
-      .firestore();
+    const unverifiedDb = harness.authenticatedFirestore('u_unverified', {
+      email: 'unverified@example.com',
+      email_verified: false,
+    });
     await assertFails(
       setDoc(doc(unverifiedDb, 'users', 'u_unverified'), {
         uid: 'u_unverified',
@@ -740,9 +743,10 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     await assertFails(getDoc(doc(unverifiedDb, 'users', 'u_unverified', 'habits', 'h1')));
 
     // Approved User A CANNOT read/write/delete User B's profile, habits, notes, or devices
-    const userADb = testEnv
-      .authenticatedContext('u_a', { email: 'u_a@example.com', email_verified: true })
-      .firestore();
+    const userADb = harness.authenticatedFirestore('u_a', {
+      email: 'u_a@example.com',
+      email_verified: true,
+    });
     await assertFails(getDoc(doc(userADb, 'users', 'u_b')));
     await assertFails(getDoc(doc(userADb, 'users', 'u_b', 'habits', 'hb_1')));
     await assertFails(getDoc(doc(userADb, 'users', 'u_b', 'devices', 'slot_1')));
@@ -760,8 +764,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
   });
 
   it('7. Licensed owner Tier 3 allowed/forbidden updates & full subcollection create/update/delete boundary enforcement', async () => {
-    await testEnv.withSecurityRulesDisabled(async (ctx) => {
-      const db = ctx.firestore();
+    await harness.withSecurityRulesDisabled(async (db) => {
       await setDoc(doc(db, 'users', 'u_ok'), {
         uid: 'u_ok',
         displayName: 'مستخدم نشط',
@@ -780,9 +783,10 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       });
     });
 
-    const okDb = testEnv
-      .authenticatedContext('u_ok', { email: 'ok@example.com', email_verified: true })
-      .firestore();
+    const okDb = harness.authenticatedFirestore('u_ok', {
+      email: 'ok@example.com',
+      email_verified: true,
+    });
 
     // Tier 3 ALLOWED: update preferences + displayName cleanly
     await assertSucceeds(
@@ -958,8 +962,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
   });
 
   it('8. Active licensed owner succeeds on real app getDocs queries for devices, habitEntries, notes, dailyMetrics, and monthlyGoals', async () => {
-    await testEnv.withSecurityRulesDisabled(async (ctx) => {
-      const db = ctx.firestore();
+    await harness.withSecurityRulesDisabled(async (db) => {
       await setDoc(doc(db, 'users', 'u_list_ok'), {
         uid: 'u_list_ok',
         displayName: 'مستخدم استعلامات',
@@ -1056,9 +1059,10 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       });
     });
 
-    const okDb = testEnv
-      .authenticatedContext('u_list_ok', { email: 'listok@example.com', email_verified: true })
-      .firestore();
+    const okDb = harness.authenticatedFirestore('u_list_ok', {
+      email: 'listok@example.com',
+      email_verified: true,
+    });
 
     const [devicesSnap, entriesSnap, notesSnap, metricsSnap, goalsSnap, appStateSnap] = await Promise.all([
       assertSucceeds(
@@ -1093,6 +1097,102 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       setDoc(doc(okDb, 'users', 'u_list_ok', 'appState', 'otherKey'), {
         userId: 'u_list_ok',
         stateKey: 'otherKey',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('9. Server-managed accountDeletionRecords & accountDeletionLocks deny client writes/tampering and block cross-device /users create', async () => {
+    const emailHash = sha256LowerHex('locked@example.com');
+    await harness.withSecurityRulesDisabled(async (db) => {
+      await setDoc(doc(db, 'accountDeletionRecords', 'del_u_orig_1'), {
+        operationId: 'del_u_orig_1',
+        uid: 'u_orig',
+        email: 'locked@example.com',
+        emailHash,
+        status: 'in_progress',
+        startedAt: '2026-12-12T00:00:00.000Z',
+        updatedAt: '2026-12-12T00:00:00.000Z',
+      });
+      await setDoc(doc(db, 'accountDeletionLocks', 'uid_u_orig'), {
+        lockType: 'uid',
+        activeOperationId: 'del_u_orig_1',
+        uid: 'u_orig',
+        emailHash,
+        updatedAt: '2026-12-12T00:00:00.000Z',
+      });
+      await setDoc(doc(db, 'accountDeletionLocks', `email_${emailHash}`), {
+        lockType: 'email',
+        activeOperationId: 'del_u_orig_1',
+        uid: 'u_orig',
+        emailHash,
+        updatedAt: '2026-12-12T00:00:00.000Z',
+      });
+    });
+
+    const origDb = harness.authenticatedFirestore('u_orig', {
+      email: 'locked@example.com',
+      email_verified: true,
+    });
+    const deviceBGoogleDb = harness.authenticatedFirestore('u_device_b_new', {
+      email: 'Locked@Example.com',
+      email_verified: true,
+    });
+    const otherDb = harness.authenticatedFirestore('u_other', {
+      email: 'other@example.com',
+      email_verified: true,
+    });
+    const adminDb = harness.authenticatedFirestore('u_admin', {
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    });
+
+    // Owner and Admin can get single record by ID; unrelated user cannot; listing/creating/updating/deleting forbidden for ALL clients
+    await assertSucceeds(getDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1')));
+    await assertSucceeds(getDoc(doc(adminDb, 'accountDeletionRecords', 'del_u_orig_1')));
+    await assertFails(getDoc(doc(otherDb, 'accountDeletionRecords', 'del_u_orig_1')));
+    await assertFails(getDocs(collection(origDb, 'accountDeletionRecords')));
+    await assertFails(
+      setDoc(doc(origDb, 'accountDeletionRecords', 'forged_op'), {
+        operationId: 'forged_op',
+        uid: 'u_orig',
+        status: 'closed',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1'), {
+        status: 'closed',
+      })
+    );
+    await assertFails(deleteDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1')));
+
+    // Locks and pre-auth rate-limit buckets are completely unreadable & unwritable by clients
+    await assertFails(getDoc(doc(origDb, 'accountDeletionLocks', `email_${emailHash}`)));
+    await assertFails(getDocs(collection(origDb, 'accountDeletionLocks')));
+    await assertFails(deleteDoc(doc(origDb, 'accountDeletionLocks', `email_${emailHash}`)));
+    await assertFails(
+      setDoc(doc(otherDb, 'accountDeletionLocks', 'uid_u_other'), { activeOperationId: 'x' })
+    );
+    await assertFails(getDoc(doc(otherDb, 'preAuthRateLimits', 'caller_test')));
+    await assertFails(
+      setDoc(doc(otherDb, 'preAuthRateLimits', 'caller_test'), { hits: [] })
+    );
+
+    // Brand-new UID signing in with the locked email (Device B Google) CANNOT create /users profile
+    await assertFails(
+      setDoc(doc(deviceBGoogleDb, 'users', 'u_device_b_new'), {
+        uid: 'u_device_b_new',
+        displayName: 'Device B User',
+        email: 'Locked@Example.com',
+        photoURL: '',
+        preferences: DEFAULT_PREFS,
+        accountStatus: 'pending',
+        licenseType: 'none',
+        licenseStatus: 'inactive',
+        reviewedAt: null,
+        reviewedBy: '',
+        reviewNote: '',
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       })
     );

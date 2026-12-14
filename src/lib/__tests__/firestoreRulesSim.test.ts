@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -25,6 +26,8 @@ interface SimDb {
   notes: Map<string, DocRecord>; // key: `${uid}/${noteId}`
   dailyMetrics: Map<string, DocRecord>; // key: `${uid}/${dateKey}`
   adminReviewLogs: Map<string, DocRecord>;
+  accountDeletionRecords: Map<string, DocRecord>;
+  accountDeletionLocks: Map<string, DocRecord>;
 }
 
 function createEmptyDb(): SimDb {
@@ -36,6 +39,8 @@ function createEmptyDb(): SimDb {
     notes: new Map(),
     dailyMetrics: new Map(),
     adminReviewLogs: new Map(),
+    accountDeletionRecords: new Map(),
+    accountDeletionLocks: new Map(),
   };
 }
 
@@ -186,11 +191,48 @@ function isValidDeviceSlot(data: DocRecord, userId: string, slotId: string): boo
   );
 }
 
+function sha256EmailLower(email: string): string {
+  return crypto.createHash('sha256').update(email.toLowerCase(), 'utf8').digest('hex').toLowerCase();
+}
+
+function hasUnresolvedDeletionLock(db: SimDb, auth: AuthToken | null, userId: string): boolean {
+  if (db.accountDeletionLocks.has(`uid_${userId}`)) return true;
+  if (auth && typeof auth.email === 'string' && auth.email.length > 0) {
+    const emailHash = sha256EmailLower(auth.email);
+    if (db.accountDeletionLocks.has(`email_${emailHash}`)) return true;
+  }
+  return false;
+}
+
+function evalDeletionRecordGet(db: SimDb, auth: AuthToken | null, operationId: string): boolean {
+  if (!isValidId(operationId)) return false;
+  const existing = db.accountDeletionRecords.get(operationId);
+  return Boolean((auth && existing && existing.uid === auth.uid) || isAdmin(auth));
+}
+
+function evalDeletionRecordWrite(): boolean {
+  return false;
+}
+
+function evalDeletionRecordList(): boolean {
+  return false;
+}
+
+function evalDeletionLockAccess(): boolean {
+  return false;
+}
+
 // Mirrors firestore.rules rule-by-rule evaluation
-function evalUserCreate(auth: AuthToken | null, userId: string, incoming: DocRecord): boolean {
+function evalUserCreate(
+  auth: AuthToken | null,
+  userId: string,
+  incoming: DocRecord,
+  db?: SimDb
+): boolean {
   return (
     isValidId(userId) &&
     isVerifiedOwner(auth, userId) &&
+    (!db || !hasUnresolvedDeletionLock(db, auth, userId)) &&
     isValidUserProfile(incoming, userId) &&
     incoming.uid === auth!.uid &&
     incoming.accountStatus === 'pending' &&
@@ -428,8 +470,28 @@ describe('Firestore config & rules static contract', () => {
     expect(rules).toContain('userDocExists(userId)');
     expect(rules).toContain('hasActiveLicenseFields(get(/databases/$(database)/documents/users/$(userId)).data)');
     expect(rules).toContain('canAdminOrLegacyBackfillUser(userId, ex, inc)');
+    expect(rules).toContain('hasUnresolvedDeletionLock(userId)');
+    expect(rules).toContain('match /accountDeletionRecords/{operationId}');
+    expect(rules).toContain('match /accountDeletionLocks/{lockKey}');
+    expect(rules).toContain('allow list, create, update, delete: if false;');
     // Ensure isValidPreferences is expanded only in isValidPreferences definition, isValidUserProfile, and the shared backfill guard
     expect(rules.match(/isValidPreferences\(/g)?.length).toBe(3);
+  });
+
+  it('wires hardened storage.rules in firebase.json scoped strictly to verified user/{userId} files', () => {
+    const firebaseJson = JSON.parse(fs.readFileSync(FIREBASE_JSON_PATH, 'utf8'));
+    expect(firebaseJson.storage?.rules).toBe('storage.rules');
+
+    const storageRulesPath = path.join(ROOT, 'storage.rules');
+    expect(fs.existsSync(storageRulesPath)).toBe(true);
+    const storageRules = fs.readFileSync(storageRulesPath, 'utf8');
+    expect(storageRules).toContain('rules_version = \'2\';');
+    expect(storageRules).toContain('match /users/{userId}/{allPaths=**}');
+    expect(storageRules).toContain('request.auth.uid == userId');
+    expect(storageRules).toContain("request.auth.token.email_verified == true");
+    expect(storageRules).toContain('allow read: if isSignedInVerifiedOwner(userId);');
+    expect(storageRules).toContain('allow delete: if isSignedInVerifiedOwner(userId);');
+    expect(storageRules).toContain('allow read, write: if false;');
   });
 });
 
@@ -948,5 +1010,92 @@ describe('Firestore Security Rules Simulation (8 required scenarios)', () => {
     expect(evalAppStateReadOrWrite(db, approvedUser, 'u_ok', 'calendarPlanner')).toBe(true);
     expect(evalAppStateReadOrWrite(db, approvedUser, 'u_ok', 'arbitraryKey')).toBe(false);
     expect(evalAppStateReadOrWrite(db, approvedUser, 'u_pend', 'heroBanner')).toBe(false);
+  });
+
+  it('9. Server deletion records/locks cannot be tampered with by clients, and unresolved UID/email locks block /users/{uid} recreation across devices', () => {
+    const db = createEmptyDb();
+    const owner: AuthToken = { uid: 'u_orig', email: 'locked@example.com', email_verified: true };
+    const newDeviceGoogleUser: AuthToken = {
+      uid: 'u_google_dev_b',
+      email: 'Locked@Example.com',
+      email_verified: true,
+    };
+    const otherUser: AuthToken = { uid: 'u_other', email: 'other@example.com', email_verified: true };
+    const adminUser: AuthToken = {
+      uid: 'u_admin',
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    };
+
+    const eHash = sha256EmailLower('locked@example.com');
+    db.accountDeletionRecords.set('op_1', {
+      operationId: 'op_1',
+      uid: 'u_orig',
+      status: 'in_progress',
+    });
+    db.accountDeletionLocks.set('uid_u_orig', {
+      lockType: 'uid',
+      activeOperationId: 'op_1',
+      uid: 'u_orig',
+      emailHash: eHash,
+    });
+    db.accountDeletionLocks.set(`email_${eHash}`, {
+      lockType: 'email',
+      activeOperationId: 'op_1',
+      uid: 'u_orig',
+      emailHash: eHash,
+    });
+
+    // Clients have zero write/list access to deletion records and zero read/write access to locks
+    expect(evalDeletionRecordWrite()).toBe(false);
+    expect(evalDeletionRecordList()).toBe(false);
+    expect(evalDeletionLockAccess()).toBe(false);
+    expect(evalDeletionRecordGet(db, owner, 'op_1')).toBe(true);
+    expect(evalDeletionRecordGet(db, adminUser, 'op_1')).toBe(true);
+    expect(evalDeletionRecordGet(db, otherUser, 'op_1')).toBe(false);
+
+    const createPayloadFor = (uid: string, email: string): DocRecord => ({
+      uid,
+      displayName: 'حساب مكرر',
+      email,
+      photoURL: '',
+      preferences: defaultPrefs,
+      accountStatus: 'pending',
+      licenseType: 'none',
+      licenseStatus: 'inactive',
+      reviewedAt: null,
+      reviewedBy: '',
+      reviewNote: '',
+      createdAt: SERVER_TIME,
+      updatedAt: SERVER_TIME,
+    });
+
+    // Both original UID and brand-new cross-device UID sharing the locked email are blocked from /users/{uid} create
+    expect(evalUserCreate(owner, 'u_orig', createPayloadFor('u_orig', 'locked@example.com'), db)).toBe(false);
+    expect(
+      evalUserCreate(
+        newDeviceGoogleUser,
+        'u_google_dev_b',
+        createPayloadFor('u_google_dev_b', 'Locked@Example.com'),
+        db
+      )
+    ).toBe(false);
+
+    // Unrelated email can create cleanly
+    expect(
+      evalUserCreate(otherUser, 'u_other', createPayloadFor('u_other', 'other@example.com'), db)
+    ).toBe(true);
+
+    // Once server closes record and deletes locks, creation is allowed again
+    db.accountDeletionLocks.delete('uid_u_orig');
+    db.accountDeletionLocks.delete(`email_${eHash}`);
+    expect(
+      evalUserCreate(
+        newDeviceGoogleUser,
+        'u_google_dev_b',
+        createPayloadFor('u_google_dev_b', 'Locked@Example.com'),
+        db
+      )
+    ).toBe(true);
   });
 });

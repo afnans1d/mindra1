@@ -1,4 +1,8 @@
 import {
+  AccountDeletionStageError,
+  isAccountDeletionStateStorageKey,
+} from '../accountDeletionState';
+import {
   clearAllCalendarPlannerStores,
   clearCalendarPlannerStore,
 } from '../calendarPlannerStorage';
@@ -191,7 +195,11 @@ export function clearAllMindraBrowserData(): void {
     const extraKeys: string[] = [];
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const k = window.localStorage.key(i);
-      if (k && (k.startsWith('mindra:') || k.startsWith('mindra_'))) {
+      if (
+        k &&
+        (k.startsWith('mindra:') || k.startsWith('mindra_')) &&
+        !isAccountDeletionStateStorageKey(k)
+      ) {
         extraKeys.push(k);
       }
     }
@@ -208,56 +216,214 @@ export function clearAllMindraBrowserData(): void {
   }
 }
 
-function deleteIndexedDbByName(idb: IDBFactory, dbName: string): Promise<void> {
+export interface IndexedDbDeleteAttempt {
+  name: string;
+  status: 'deleted' | 'error' | 'blocked' | 'timeout';
+  reason?: string;
+}
+
+export interface LocalCleanupVerificationResult {
+  ok: boolean;
+  deletedDatabases: string[];
+  failedDatabases: IndexedDbDeleteAttempt[];
+  remainingDatabases: string[];
+  deletedCaches: string[];
+  failedCaches: string[];
+  remainingLocalKeys: string[];
+  sessionStorageCleared: boolean;
+}
+
+function isTargetAppDatabaseName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    lower.includes('mindra') ||
+    lower.includes('firestore') ||
+    lower.includes('firebase') ||
+    lower.includes('workbox')
+  );
+}
+
+function isTargetAppCacheName(key: string): boolean {
+  const lower = key.toLowerCase();
+  return lower.includes('mindra') || lower.includes('workbox');
+}
+
+function isTargetAppLocalKey(key: string): boolean {
+  return key.startsWith('mindra:') || key.startsWith('mindra_');
+}
+
+export function deleteIndexedDbByNameVerified(
+  idb: IDBFactory,
+  dbName: string,
+  options?: { timeoutMs?: number; blockedGraceMs?: number }
+): Promise<IndexedDbDeleteAttempt> {
+  const timeoutMs = options?.timeoutMs ?? 2500;
+  const blockedGraceMs = options?.blockedGraceMs ?? 250;
+
   return new Promise((resolve) => {
     let settled = false;
-    const done = () => {
-      if (!settled) {
-        settled = true;
-        resolve();
-      }
+    let blockedTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (result: IndexedDbDeleteAttempt) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(mainTimer);
+      if (blockedTimer !== undefined) clearTimeout(blockedTimer);
+      resolve(result);
     };
-    const timer = setTimeout(done, 800);
+
+    const mainTimer = setTimeout(() => {
+      finish({
+        name: dbName,
+        status: 'timeout',
+        reason: `انتهت مهلة انتظار حذف قاعدة البيانات (${dbName}) دون تأكيد.`,
+      });
+    }, timeoutMs);
+
     try {
       const req = idb.deleteDatabase(dbName);
       req.onsuccess = () => {
-        clearTimeout(timer);
-        done();
+        finish({ name: dbName, status: 'deleted' });
       };
       req.onerror = () => {
-        clearTimeout(timer);
-        done();
+        const errObj = (req as { error?: { message?: string; name?: string } }).error;
+        finish({
+          name: dbName,
+          status: 'error',
+          reason: errObj?.message || errObj?.name || 'IndexedDB deleteDatabase failed',
+        });
       };
       req.onblocked = () => {
-        clearTimeout(timer);
-        done();
+        if (blockedGraceMs <= 0) {
+          finish({
+            name: dbName,
+            status: 'blocked',
+            reason: `قاعدة البيانات (${dbName}) محجوزة حاليًا (onblocked). أغلق أي تبويب آخر للتطبيق ثم أعد المحاولة.`,
+          });
+          return;
+        }
+        blockedTimer = setTimeout(() => {
+          finish({
+            name: dbName,
+            status: 'blocked',
+            reason: `قاعدة البيانات (${dbName}) محجوزة حاليًا (onblocked). أغلق أي تبويب آخر للتطبيق ثم أعد المحاولة.`,
+          });
+        }, blockedGraceMs);
       };
-    } catch {
-      clearTimeout(timer);
-      done();
+    } catch (err) {
+      finish({
+        name: dbName,
+        status: 'error',
+        reason: err instanceof Error ? err.message : String(err),
+      });
     }
   });
 }
 
-export async function clearMindraIndexedDbAndCaches(): Promise<void> {
-  if (typeof globalThis === 'undefined') return;
+const KNOWN_FALLBACK_IDB_NAMES = [
+  'firebaseLocalStorageDb',
+  'firebase-heartbeat-database',
+  'firebase-installations-database',
+];
 
-  const idb = (globalThis as { indexedDB?: IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> } }).indexedDB;
-  if (idb && typeof idb.databases === 'function') {
-    try {
-      const dbs = await idb.databases();
-      const targetNames = dbs
-        .map((d) => d.name)
-        .filter(
-          (name): name is string =>
-            typeof name === 'string' &&
-            (name.toLowerCase().includes('mindra') ||
-              name.toLowerCase().includes('firestore') ||
-              name.toLowerCase().includes('firebase'))
+export async function clearMindraIndexedDbAndCaches(options?: {
+  timeoutMs?: number;
+  blockedGraceMs?: number;
+  terminateConnections?: () => Promise<void>;
+}): Promise<Omit<LocalCleanupVerificationResult, 'remainingLocalKeys' | 'sessionStorageCleared'>> {
+  const result = {
+    ok: true,
+    deletedDatabases: [] as string[],
+    failedDatabases: [] as IndexedDbDeleteAttempt[],
+    remainingDatabases: [] as string[],
+    deletedCaches: [] as string[],
+    failedCaches: [] as string[],
+  };
+
+  if (typeof globalThis === 'undefined') {
+    return result;
+  }
+
+  if (options?.terminateConnections) {
+    await options.terminateConnections().catch(() => {
+      // Proceed to delete attempt; any active lock will be detected by onblocked/post-verification
+    });
+  }
+
+  const idb = (
+    globalThis as {
+      indexedDB?: IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> };
+    }
+  ).indexedDB;
+
+  if (idb && typeof idb.deleteDatabase === 'function') {
+    let targetNames: string[] = [];
+    let canEnumerate = false;
+
+    if (typeof idb.databases === 'function') {
+      canEnumerate = true;
+      try {
+        const dbs = await idb.databases();
+        targetNames = Array.from(
+          new Set(
+            dbs
+              .map((d) => d.name)
+              .filter(
+                (name): name is string => typeof name === 'string' && isTargetAppDatabaseName(name)
+              )
+          )
         );
-      await Promise.all(targetNames.map((name) => deleteIndexedDbByName(idb, name)));
-    } catch {
-      // Ignore unsupported browser IndexedDB enumeration
+      } catch (err) {
+        result.ok = false;
+        result.failedDatabases.push({
+          name: 'indexedDB.databases()',
+          status: 'error',
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } else {
+      targetNames = [...KNOWN_FALLBACK_IDB_NAMES];
+    }
+
+    if (targetNames.length > 0) {
+      const attempts = await Promise.all(
+        targetNames.map((name) =>
+          deleteIndexedDbByNameVerified(idb, name, {
+            timeoutMs: options?.timeoutMs,
+            blockedGraceMs: options?.blockedGraceMs,
+          })
+        )
+      );
+      for (const attempt of attempts) {
+        if (attempt.status === 'deleted') {
+          result.deletedDatabases.push(attempt.name);
+        } else {
+          result.ok = false;
+          result.failedDatabases.push(attempt);
+        }
+      }
+    }
+
+    if (canEnumerate && typeof idb.databases === 'function') {
+      try {
+        const afterDbs = await idb.databases();
+        const remaining = afterDbs
+          .map((d) => d.name)
+          .filter(
+            (name): name is string => typeof name === 'string' && isTargetAppDatabaseName(name)
+          );
+        if (remaining.length > 0) {
+          result.ok = false;
+          result.remainingDatabases = Array.from(new Set(remaining));
+        }
+      } catch (err) {
+        result.ok = false;
+        result.failedDatabases.push({
+          name: 'indexedDB.databases(verify)',
+          status: 'error',
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 
@@ -265,16 +431,137 @@ export async function clearMindraIndexedDbAndCaches(): Promise<void> {
   if (cacheStorage && typeof cacheStorage.keys === 'function') {
     try {
       const cacheKeys = await cacheStorage.keys();
-      await Promise.all(
-        cacheKeys
-          .filter((key) => {
-            const lower = key.toLowerCase();
-            return lower.includes('mindra') || lower.includes('workbox');
-          })
-          .map((key) => cacheStorage.delete(key))
-      );
-    } catch {
-      // Ignore CacheStorage restrictions
+      const targetCaches = cacheKeys.filter(isTargetAppCacheName);
+      for (const key of targetCaches) {
+        const deleted = await cacheStorage.delete(key);
+        if (deleted) {
+          result.deletedCaches.push(key);
+        } else {
+          result.ok = false;
+          result.failedCaches.push(key);
+        }
+      }
+      const afterKeys = await cacheStorage.keys();
+      const remainingCaches = afterKeys.filter(isTargetAppCacheName);
+      for (const rem of remainingCaches) {
+        if (!result.failedCaches.includes(rem)) {
+          result.ok = false;
+          result.failedCaches.push(rem);
+        }
+      }
+    } catch (err) {
+      result.ok = false;
+      result.failedCaches.push(err instanceof Error ? err.message : 'cacheStorage');
     }
   }
+
+  return result;
+}
+
+export async function clearAndVerifyAllLocalBrowserData(options?: {
+  preserveKey?: string;
+  timeoutMs?: number;
+  blockedGraceMs?: number;
+  terminateConnections?: () => Promise<void>;
+}): Promise<LocalCleanupVerificationResult> {
+  const idbAndCache = await clearMindraIndexedDbAndCaches({
+    timeoutMs: options?.timeoutMs,
+    blockedGraceMs: options?.blockedGraceMs,
+    terminateConnections: options?.terminateConnections,
+  });
+
+  if (typeof window !== 'undefined') {
+    const keysToRemove: string[] = [];
+    try {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (
+          k &&
+          isTargetAppLocalKey(k) &&
+          k !== options?.preserveKey &&
+          !isAccountDeletionStateStorageKey(k)
+        ) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        window.localStorage.removeItem(k);
+      }
+    } catch {
+      // Checked below via remainingLocalKeys
+    }
+    try {
+      window.sessionStorage?.clear();
+    } catch {
+      // Checked below via sessionStorageCleared
+    }
+  }
+
+  const remainingLocalKeys: string[] = [];
+  let sessionStorageCleared = true;
+  if (typeof window !== 'undefined') {
+    try {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (
+          k &&
+          isTargetAppLocalKey(k) &&
+          k !== options?.preserveKey &&
+          !isAccountDeletionStateStorageKey(k)
+        ) {
+          remainingLocalKeys.push(k);
+        }
+      }
+    } catch {
+      remainingLocalKeys.push('localStorage_unreadable');
+    }
+    try {
+      if (window.sessionStorage && typeof window.sessionStorage.length === 'number') {
+        sessionStorageCleared = window.sessionStorage.length === 0;
+      }
+    } catch {
+      sessionStorageCleared = false;
+    }
+  }
+
+  const ok = idbAndCache.ok && remainingLocalKeys.length === 0 && sessionStorageCleared;
+  const fullResult: LocalCleanupVerificationResult = {
+    ...idbAndCache,
+    remainingLocalKeys,
+    sessionStorageCleared,
+    ok,
+  };
+
+  if (!fullResult.ok) {
+    const reasons: string[] = [];
+    if (fullResult.failedDatabases.length > 0) {
+      reasons.push(
+        `IndexedDB: ${fullResult.failedDatabases
+          .map((d) => `${d.name} (${d.status}${d.reason ? `: ${d.reason}` : ''})`)
+          .join(', ')}`
+      );
+    }
+    if (fullResult.remainingDatabases.length > 0) {
+      reasons.push(`قواعد متبقية: ${fullResult.remainingDatabases.join(', ')}`);
+    }
+    if (fullResult.failedCaches.length > 0) {
+      reasons.push(`CacheStorage: ${fullResult.failedCaches.join(', ')}`);
+    }
+    if (fullResult.remainingLocalKeys.length > 0) {
+      reasons.push(`LocalStorage: ${fullResult.remainingLocalKeys.join(', ')}`);
+    }
+    if (!fullResult.sessionStorageCleared) {
+      reasons.push('SessionStorage لم يفرغ بالكامل');
+    }
+
+    throw new AccountDeletionStageError(
+      'localCleanup',
+      fullResult.failedDatabases.some((d) => d.status === 'blocked')
+        ? 'indexeddb/blocked'
+        : 'local-cleanup/incomplete',
+      reasons.join(' | ')
+    );
+  }
+
+  return fullResult;
 }

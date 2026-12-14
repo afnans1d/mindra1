@@ -29,7 +29,19 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
-import { clearCalendarPlannerStore } from '../lib/calendarPlannerStorage';
+import {
+  AccountDeletionStageError,
+  clearAccountDeletionState,
+  createInitialAccountDeletionState,
+  findRecoverableAccountDeletionState,
+  getDeletionStateStorageKey,
+  readAccountDeletionState,
+  toAccountDeletionStateFromServer,
+  tryWriteAccountDeletionState,
+  writeAccountDeletionState,
+  type AccountDeletionState,
+  type DeletionStageKey,
+} from '../lib/accountDeletionState';
 import {
   auth,
   db,
@@ -37,12 +49,16 @@ import {
   ensureFirestoreOnline,
   googleProvider,
 } from '../lib/firebase';
+import {
+  getAccountDeletionServerClient,
+  type PublicServerAccountDeletionRecord,
+} from './accountDeletionServerService';
 import { handleFirestoreError, OperationType } from '../lib/firestoreError';
 import { DEFAULT_COLOR_THEME } from '../lib/themePalettes';
 import {
   clearAllMindraBrowserData,
+  clearAndVerifyAllLocalBrowserData,
   clearMindraIndexedDbAndCaches,
-  clearTourSeenOnce,
   clearUserLocalStore,
   setActiveStorageUid,
 } from '../lib/sync/offlineStore';
@@ -88,11 +104,42 @@ function isOfflineOrUnavailableError(error: unknown): boolean {
   );
 }
 
+function syncLocalDeletionMirrorFromServer(
+  record: PublicServerAccountDeletionRecord,
+  recoveryToken?: string
+): AccountDeletionState {
+  const existing = readAccountDeletionState(record.uid);
+  const resolvedToken =
+    recoveryToken ??
+    (existing?.operationId === record.operationId ? existing.recoveryToken : undefined);
+  const mirror = toAccountDeletionStateFromServer(record, resolvedToken);
+  tryWriteAccountDeletionState(mirror, 'auth');
+  return mirror;
+}
+
 export async function signInWithGoogle(): Promise<User> {
   if (!auth || !googleProvider) {
     throw new Error('إعدادات Firebase غير مكتملة بعد.');
   }
   const result = await signInWithPopup(auth, googleProvider);
+
+  // Fail-closed server lock & duplicate UID check across all devices
+  const serverClient = getAccountDeletionServerClient();
+  const inspection = await serverClient.inspectAuthenticatedAccountDeletionStatus();
+  if (inspection.hasUnresolvedDeletion && inspection.record) {
+    const mirror = syncLocalDeletionMirrorFromServer(inspection.record, inspection.recoveryToken);
+    if (inspection.action === 'blocked_duplicate_account') {
+      await signOut(auth).catch(() => {});
+      throw new AccountDeletionStageError(
+        'auth',
+        'auth/unresolved-deletion-state',
+        inspection.message ||
+          'توجد عملية حذف حساب سابقة غير محسومة لهذا البريد الإلكتروني؛ تم منع إنشاء أو استخدام حساب جديد قبل إغلاق الحذف السابق.',
+        cloneDeletionState(mirror)
+      );
+    }
+  }
+
   return result.user;
 }
 
@@ -101,20 +148,112 @@ export async function signUpWithEmail(
   password: string,
   displayName: string
 ): Promise<User> {
+  const pendingDeletion = findRecoverableAccountDeletionState();
+  if (pendingDeletion && pendingDeletion.status !== 'completed') {
+    throw new AccountDeletionStageError(
+      'auth',
+      'auth/unresolved-deletion-state',
+      'توجد عملية حذف حساب غير محسومة حاليًا ولم يُتحقق من حذف حساب Firebase Auth بعد؛ لا يُسمح بإعادة التسجيل باعتبار العملية مكتملة قبل حسم حالة الحذف.',
+      cloneDeletionState(pendingDeletion)
+    );
+  }
+  const trimmedEmail = email.trim();
+  const serverClient = getAccountDeletionServerClient();
+  if (!auth && !serverClient.isAvailable()) {
+    throw new Error('إعدادات Firebase غير مكتملة بعد.');
+  }
+
+  const lockCheck = await serverClient.checkPreAuthDeletionLock({ email: trimmedEmail });
+  if (lockCheck.blocked) {
+    throw new AccountDeletionStageError(
+      'auth',
+      'auth/unresolved-deletion-state',
+      lockCheck.message ||
+        'توجد عملية حذف سابقة غير محسومة مرتبطة بهذا البريد الإلكتروني على الخادم؛ لا يُسمح بإعادة التسجيل قبل حسم العملية السابقة وإغلاق سجلها.'
+    );
+  }
   if (!auth) throw new Error('إعدادات Firebase غير مكتملة بعد.');
+
   const trimmedName = displayName.trim().slice(0, 80);
-  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
   if (trimmedName) {
     await updateProfile(cred.user, { displayName: trimmedName });
   }
+
+  // Secondary race-guard check immediately after signup before sending verification or creating profile
+  try {
+    const inspection = await serverClient.inspectAuthenticatedAccountDeletionStatus();
+    if (inspection.hasUnresolvedDeletion && inspection.record) {
+      const mirror = syncLocalDeletionMirrorFromServer(
+        inspection.record,
+        inspection.recoveryToken
+      );
+      await signOut(auth).catch(() => {});
+      throw new AccountDeletionStageError(
+        'auth',
+        'auth/unresolved-deletion-state',
+        inspection.message ||
+          'توجد عملية حذف سابقة غير محسومة لهذا البريد الإلكتروني؛ لا يُسمح بإعادة التسجيل قبل إغلاق الحذف السابق.',
+        cloneDeletionState(mirror)
+      );
+    }
+  } catch (err) {
+    if (err instanceof AccountDeletionStageError && err.code === 'auth/unresolved-deletion-state') {
+      throw err;
+    }
+    await signOut(auth).catch(() => {});
+    throw err;
+  }
+
   await sendEmailVerification(cred.user);
   return cred.user;
 }
 
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   if (!auth) throw new Error('إعدادات Firebase غير مكتملة بعد.');
-  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-  return cred.user;
+  const trimmedEmail = email.trim();
+  const serverClient = getAccountDeletionServerClient();
+
+  try {
+    const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+    const inspection = await serverClient.inspectAuthenticatedAccountDeletionStatus();
+    if (inspection.hasUnresolvedDeletion && inspection.record) {
+      const mirror = syncLocalDeletionMirrorFromServer(
+        inspection.record,
+        inspection.recoveryToken
+      );
+      if (inspection.action === 'blocked_duplicate_account') {
+        await signOut(auth).catch(() => {});
+        throw new AccountDeletionStageError(
+          'auth',
+          'auth/unresolved-deletion-state',
+          inspection.message ||
+            'توجد عملية حذف سابقة غير محسومة لهذا البريد الإلكتروني؛ يجب استكمالها وإغلاقها أولًا.',
+          cloneDeletionState(mirror)
+        );
+      }
+    }
+    return cred.user;
+  } catch (error) {
+    if (error instanceof AccountDeletionStageError) {
+      throw error;
+    }
+    const code = getAuthErrorCode(error).toLowerCase();
+    if (code === 'auth/invalid-credential' || code === 'auth/user-not-found') {
+      const lockCheck = await serverClient
+        .checkPreAuthDeletionLock({ email: trimmedEmail })
+        .catch(() => null);
+      if (lockCheck?.blocked) {
+        throw new AccountDeletionStageError(
+          'auth',
+          'auth/unresolved-deletion-state',
+          lockCheck.message ||
+            'توجد عملية حذف سابقة غير محسومة لهذا البريد الإلكتروني على الخادم؛ لا يُسمح باستخدام الحساب أو إعادة إنشائه قبل حسمها.'
+        );
+      }
+    }
+    throw error;
+  }
 }
 
 export async function sendPasswordReset(email: string): Promise<void> {
@@ -295,6 +434,44 @@ export async function ensureUserProfile(user: User): Promise<EnsureUserProfileRe
     return { profile: fallbackProfile, isNewAccount: false };
   }
 
+  const pendingDeletion = getPendingAccountDeletionState(user.uid);
+  if (
+    pendingDeletion &&
+    pendingDeletion.status !== 'completed' &&
+    pendingDeletion.serverStatus !== 'closed' &&
+    (pendingDeletion.stages.firestore === 'succeeded' ||
+      pendingDeletion.stages.auth === 'running' ||
+      pendingDeletion.stages.auth === 'succeeded' ||
+      pendingDeletion.serverStatus === 'auth_verified_deleted')
+  ) {
+    throw new AccountDeletionStageError(
+      'auth',
+      'auth/unresolved-deletion-state',
+      'توجد عملية حذف حساب غير محسومة لهذا الحساب؛ يُمنع إعادة إنشاء مستند الحساب في Firestore قبل حسم حالة الحذف.',
+      cloneDeletionState(pendingDeletion)
+    );
+  }
+
+  // Mandatory fail-closed server deletion lock check BEFORE creating any /users/{uid} document
+  const serverClient = getAccountDeletionServerClient();
+  const serverInspection = await serverClient.inspectAuthenticatedAccountDeletionStatus();
+  if (serverInspection.hasUnresolvedDeletion && serverInspection.record) {
+    const mirror = syncLocalDeletionMirrorFromServer(
+      serverInspection.record,
+      serverInspection.recoveryToken
+    );
+    if (serverInspection.action === 'blocked_duplicate_account' && auth) {
+      await signOut(auth).catch(() => {});
+    }
+    throw new AccountDeletionStageError(
+      'auth',
+      'auth/unresolved-deletion-state',
+      serverInspection.message ||
+        'توجد عملية حذف حساب غير محسومة لهذا البريد أو الحساب على الخادم؛ يُمنع إنشاء ملف شخصي جديد قبل إغلاق الحذف السابق.',
+      cloneDeletionState(mirror)
+    );
+  }
+
   try {
     await setDoc(ref, {
       uid: user.uid,
@@ -398,34 +575,205 @@ function isSessionLikelyStaleForDelete(user: User): boolean {
   return Date.now() - lastSignInMs > RECENT_LOGIN_WINDOW_MS;
 }
 
+function extractDeletionErrorInfo(error: unknown): { code: string; message: string } {
+  if (error instanceof AccountDeletionStageError) {
+    return { code: error.code || 'unknown', message: error.message };
+  }
+  const directCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error);
+
+  if (directCode) {
+    return { code: directCode, message: rawMessage };
+  }
+
+  let parsedMessage = rawMessage;
+  if (rawMessage.startsWith('{') && rawMessage.includes('"error"')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error) {
+        parsedMessage = parsed.error;
+      }
+    } catch {
+      // Keep rawMessage
+    }
+  }
+
+  const lower = parsedMessage.toLowerCase();
+  let inferredCode = 'unknown';
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    inferredCode = 'permission-denied';
+  } else if (lower.includes('unauthenticated')) {
+    inferredCode = 'unauthenticated';
+  } else if (lower.includes('unauthorized')) {
+    inferredCode = 'storage/unauthorized';
+  } else if (lower.includes('offline') || lower.includes('unavailable')) {
+    inferredCode = 'unavailable';
+  }
+
+  return { code: inferredCode, message: parsedMessage };
+}
+
+export function getPendingAccountDeletionState(uid: string): AccountDeletionState | null {
+  const saved = readAccountDeletionState(uid);
+  if (!saved || saved.status === 'completed' || saved.serverStatus === 'closed') return null;
+  if (
+    saved.status === 'failed' ||
+    saved.serverStatus === 'auth_verified_deleted' ||
+    saved.stages.firestore === 'succeeded' ||
+    saved.stages.auth === 'running' ||
+    saved.stages.auth === 'succeeded'
+  ) {
+    return saved;
+  }
+  return null;
+}
+
+export async function inspectAuthenticatedAccountDeletionServer(): Promise<{
+  hasUnresolvedDeletion: boolean;
+  action?: 'resume_existing_uid' | 'blocked_duplicate_account';
+  duplicateAuthDeleted?: boolean;
+  mirrorState: AccountDeletionState | null;
+  message?: string;
+}> {
+  const serverClient = getAccountDeletionServerClient();
+  const res = await serverClient.inspectAuthenticatedAccountDeletionStatus();
+  if (!res.hasUnresolvedDeletion || !res.record) {
+    return { hasUnresolvedDeletion: false, mirrorState: null };
+  }
+  const mirrorState = syncLocalDeletionMirrorFromServer(res.record, res.recoveryToken);
+  return {
+    hasUnresolvedDeletion: true,
+    action: res.action,
+    duplicateAuthDeleted: res.duplicateAuthDeleted,
+    mirrorState,
+    message: res.message,
+  };
+}
+
 export interface AccountDeletionPipelineDeps {
   uid: string;
+  email?: string;
   shouldDeleteCloudData: boolean;
+  initialState?: AccountDeletionState | null;
+  onStateChange?: (state: AccountDeletionState) => void;
+  persistState?: (state: AccountDeletionState) => void;
   reauthenticateFirst: () => Promise<void>;
-  deleteCloudCollectionsAndProfile: () => Promise<void>;
-  deleteStorageFiles: () => Promise<void>;
-  deleteAuthAccount: () => Promise<void>;
-  clearLocalData: () => Promise<void>;
+  verifyDeletePermissions?: (context: { isResumeAfterFirestore: boolean }) => Promise<void>;
+  initServerDeletionRecord?: () => Promise<{
+    operationId: string;
+    recoveryToken: string;
+    record: PublicServerAccountDeletionRecord;
+  }>;
+  deleteCloudCollectionsAndProfile: (context: { operationId?: string }) => Promise<void>;
+  deleteStorageFiles: (context: { operationId?: string }) => Promise<void>;
+  deleteAuthAccount: (context: {
+    operationId?: string;
+    recoveryToken?: string;
+  }) => Promise<void>;
+  requireServerAuthConfirmation?: boolean;
+  clearLocalData: (context: {
+    operationId?: string;
+    recoveryToken?: string;
+  }) => Promise<void>;
   signOutAfterDelete: () => Promise<void>;
 }
 
+function cloneDeletionState(state: AccountDeletionState): AccountDeletionState {
+  return {
+    ...state,
+    stages: { ...state.stages },
+    history: state.history.map((entry) => ({ ...entry })),
+  };
+}
+
 /**
- * Deterministic, fail-closed account deletion pipeline:
- * 1. Cancel local timers / require online state.
- * 2. Re-authenticate upfront if session is stale.
- * 3. Delete all Firestore collections & profile on server (throws on permission-denied / partial failure).
- * 4. Delete user Storage files if present.
- * 5. Only AFTER cloud deletion succeeds, delete Firebase Auth account.
- * 6. Only AFTER all remote deletions succeed, wipe localStorage, sessionStorage, IndexedDB & CacheStorage and sign out.
+ * Deterministic, resumable, fail-closed account deletion pipeline:
+ * 1. Check online state & notify data layer to stop background writes/timers.
+ * 2. Re-authenticate upfront (never skipped silently on resume).
+ * 3. Verify deletion permissions before touching cloud data.
+ * 4. Delete all Firestore collections & profile on server (skip if already succeeded on resume).
+ * 5. Delete user Storage files (skip if already succeeded on resume; fails on unauthorized/unauthenticated).
+ * 6. ONLY AFTER BOTH Firestore AND Storage succeed, delete Firebase Auth account.
+ * 7. ONLY AFTER remote deletions & Auth succeed, wipe & verify local browser storage and sign out.
  */
 export async function executeAccountDeletionPipeline(
   deps: AccountDeletionPipelineDeps
-): Promise<void> {
+): Promise<AccountDeletionState> {
+  const persist = (snapshot: AccountDeletionState, stageForError?: DeletionStageKey) => {
+    const cloned = cloneDeletionState(snapshot);
+    if (deps.persistState) {
+      deps.persistState(cloned);
+    } else {
+      writeAccountDeletionState(cloned, stageForError ?? 'permissionCheck');
+    }
+    deps.onStateChange?.(cloned);
+  };
+
+  const persistBestEffortOnError = (
+    snapshot: AccountDeletionState,
+    stageForError: DeletionStageKey
+  ) => {
+    const cloned = cloneDeletionState(snapshot);
+    try {
+      if (deps.persistState) {
+        deps.persistState(cloned);
+      } else {
+        writeAccountDeletionState(cloned, stageForError);
+      }
+    } catch {
+      // Preserve the primary stage error rather than masking it if storage is also unavailable
+    } finally {
+      deps.onStateChange?.(cloned);
+    }
+  };
+
+  const state: AccountDeletionState =
+    deps.initialState &&
+    deps.initialState.uid === deps.uid &&
+    deps.initialState.status !== 'completed'
+      ? {
+          ...cloneDeletionState(deps.initialState),
+          status: 'in_progress',
+          failedStage: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          updatedAt: new Date().toISOString(),
+        }
+      : createInitialAccountDeletionState(deps.uid, deps.email || '');
+
+  const firstUnfinishedStage = (
+    ['reauth', 'permissionCheck', 'firestore', 'storage', 'auth', 'localCleanup'] as DeletionStageKey[]
+  ).find((s) => state.stages[s] !== 'succeeded') ?? 'reauth';
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    const offlineErr = new Error('client is offline') as Error & { code: string };
-    offlineErr.code = 'unavailable';
-    throw offlineErr;
+    const now = new Date().toISOString();
+    state.status = 'failed';
+    state.failedStage = firstUnfinishedStage;
+    state.lastErrorCode = 'unavailable';
+    state.lastErrorMessage = 'client is offline';
+    state.updatedAt = now;
+    state.stages[firstUnfinishedStage] = 'failed';
+    state.history.push({
+      stage: firstUnfinishedStage,
+      status: 'failed',
+      at: now,
+      errorCode: 'unavailable',
+      errorMessage: 'client is offline',
+    });
+    persistBestEffortOnError(state, firstUnfinishedStage);
+    throw new AccountDeletionStageError(
+      firstUnfinishedStage,
+      'unavailable',
+      'الاتصال بالإنترنت غير متاح حاليًا (client is offline). تحقّق من الشبكة ثم استكمل الحذف.',
+      cloneDeletionState(state)
+    );
   }
+
+  // Must confirm durable deletion state persistence BEFORE dispatching events or touching cloud/Auth
+  persist(state, firstUnfinishedStage);
 
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     window.dispatchEvent(
@@ -433,16 +781,195 @@ export async function executeAccountDeletionPipeline(
     );
   }
 
-  await deps.reauthenticateFirst();
+  const runStage = async (
+    stage: DeletionStageKey,
+    skipIfAlreadySucceeded: boolean,
+    fn: () => Promise<void>
+  ): Promise<void> => {
+    if (skipIfAlreadySucceeded && state.stages[stage] === 'succeeded') {
+      return;
+    }
 
-  if (deps.shouldDeleteCloudData) {
-    await deps.deleteCloudCollectionsAndProfile();
+    const startAt = new Date().toISOString();
+    state.stages[stage] = 'running';
+    state.updatedAt = startAt;
+    state.history.push({ stage, status: 'running', at: startAt });
+    // Verify checkpoint is persisted BEFORE executing any destructive action in this stage
+    persist(state, stage);
+
+    try {
+      await fn();
+    } catch (err) {
+      const failAt = new Date().toISOString();
+      const { code, message } = extractDeletionErrorInfo(err);
+      state.status = 'failed';
+      state.failedStage = stage;
+      state.lastErrorCode = code;
+      state.lastErrorMessage = message;
+      state.updatedAt = failAt;
+      state.stages[stage] = 'failed';
+      state.history.push({
+        stage,
+        status: 'failed',
+        at: failAt,
+        errorCode: code,
+        errorMessage: message,
+      });
+      persistBestEffortOnError(state, stage);
+
+      if (err instanceof AccountDeletionStageError && err.stage === stage) {
+        throw new AccountDeletionStageError(
+          stage,
+          err.code,
+          err.message,
+          cloneDeletionState(state)
+        );
+      }
+      throw new AccountDeletionStageError(stage, code, message, cloneDeletionState(state));
+    }
+
+    const doneAt = new Date().toISOString();
+    state.stages[stage] = 'succeeded';
+    state.updatedAt = doneAt;
+    state.history.push({ stage, status: 'succeeded', at: doneAt });
+    try {
+      persist(state, stage);
+    } catch (persistErr) {
+      // Do NOT mark the already-executed stage as 'failed' when only saving checkpoint failed.
+      const { code, message } = extractDeletionErrorInfo(persistErr);
+      state.status = 'failed';
+      state.failedStage = stage;
+      state.lastErrorCode = code;
+      state.lastErrorMessage = message;
+      deps.onStateChange?.(cloneDeletionState(state));
+      if (persistErr instanceof AccountDeletionStageError) {
+        throw new AccountDeletionStageError(
+          stage,
+          persistErr.code,
+          persistErr.message,
+          cloneDeletionState(state)
+        );
+      }
+      throw new AccountDeletionStageError(stage, code, message, cloneDeletionState(state));
+    }
+  };
+
+  await runStage('reauth', false, deps.reauthenticateFirst);
+
+  const isResumeAfterFirestore = state.stages.firestore === 'succeeded';
+  await runStage('permissionCheck', false, async () => {
+    if (deps.verifyDeletePermissions) {
+      await deps.verifyDeletePermissions({ isResumeAfterFirestore });
+    }
+    if (deps.initServerDeletionRecord) {
+      const serverInit = await deps.initServerDeletionRecord();
+      state.operationId = serverInit.operationId;
+      state.recoveryToken = serverInit.recoveryToken;
+      state.serverStatus = serverInit.record.status;
+      state.authVerificationSource = serverInit.record.authVerificationSource;
+      persist(state, 'permissionCheck');
+    }
+  });
+
+  await runStage('firestore', true, async () => {
+    if (deps.shouldDeleteCloudData) {
+      await deps.deleteCloudCollectionsAndProfile({ operationId: state.operationId });
+    }
+  });
+
+  await runStage('storage', true, async () => {
+    await deps.deleteStorageFiles({ operationId: state.operationId });
+  });
+
+  if (state.stages.firestore !== 'succeeded' || state.stages.storage !== 'succeeded') {
+    throw new AccountDeletionStageError(
+      'auth',
+      'precondition-failed',
+      'لا يمكن حذف حساب المصادقة قبل التأكد من حذف بيانات Firestore وملفات Storage بالكامل.',
+      cloneDeletionState(state)
+    );
   }
 
-  await deps.deleteStorageFiles();
-  await deps.deleteAuthAccount();
-  await deps.clearLocalData();
+  await runStage('auth', true, async () => {
+    await deps.deleteAuthAccount({
+      operationId: state.operationId,
+      recoveryToken: state.recoveryToken,
+    });
+    if (deps.requireServerAuthConfirmation) {
+      state.authVerificationSource = 'admin_sdk';
+      state.serverStatus = 'auth_verified_deleted';
+    }
+  });
+
+  if (
+    state.stages.firestore !== 'succeeded' ||
+    state.stages.storage !== 'succeeded' ||
+    state.stages.auth !== 'succeeded' ||
+    (deps.requireServerAuthConfirmation && state.authVerificationSource !== 'admin_sdk')
+  ) {
+    throw new AccountDeletionStageError(
+      'localCleanup',
+      'precondition-failed',
+      'لا يمكن مسح البيانات المحلية قبل اكتمال حذف السحابة والتحقق الخادمي الموثوق من حذف حساب المصادقة.',
+      cloneDeletionState(state)
+    );
+  }
+
+  // Run localCleanup carefully: do not rewrite localStorage state after localCleanup wipes it
+  const cleanupStartAt = new Date().toISOString();
+  state.stages.localCleanup = 'running';
+  state.updatedAt = cleanupStartAt;
+  state.history.push({ stage: 'localCleanup', status: 'running', at: cleanupStartAt });
+  persist(state, 'localCleanup');
+
+  try {
+    await deps.clearLocalData({
+      operationId: state.operationId,
+      recoveryToken: state.recoveryToken,
+    });
+    const cleanupDoneAt = new Date().toISOString();
+    state.stages.localCleanup = 'succeeded';
+    state.status = 'completed';
+    if (state.operationId) {
+      state.serverStatus = 'closed';
+    }
+    state.failedStage = null;
+    state.lastErrorCode = null;
+    state.lastErrorMessage = null;
+    state.updatedAt = cleanupDoneAt;
+    state.history.push({ stage: 'localCleanup', status: 'succeeded', at: cleanupDoneAt });
+    deps.onStateChange?.(cloneDeletionState(state));
+  } catch (err) {
+    const failAt = new Date().toISOString();
+    const { code, message } = extractDeletionErrorInfo(err);
+    state.status = 'failed';
+    state.failedStage = 'localCleanup';
+    state.lastErrorCode = code;
+    state.lastErrorMessage = message;
+    state.updatedAt = failAt;
+    state.stages.localCleanup = 'failed';
+    state.history.push({
+      stage: 'localCleanup',
+      status: 'failed',
+      at: failAt,
+      errorCode: code,
+      errorMessage: message,
+    });
+    persistBestEffortOnError(state, 'localCleanup');
+
+    if (err instanceof AccountDeletionStageError && err.stage === 'localCleanup') {
+      throw new AccountDeletionStageError(
+        'localCleanup',
+        err.code,
+        err.message,
+        cloneDeletionState(state)
+      );
+    }
+    throw new AccountDeletionStageError('localCleanup', code, message, cloneDeletionState(state));
+  }
+
   await deps.signOutAfterDelete();
+  return cloneDeletionState(state);
 }
 
 const USER_DATA_SUBCOLLECTIONS = [
@@ -529,7 +1056,7 @@ async function deleteAllUserCloudDataFromServer(uid: string): Promise<void> {
       }
     }
 
-    // Verify /users/{uid} is deleted on server before touching Firebase Auth
+    // Verify /users/{uid} is deleted on server before proceeding to Storage/Auth
     const verifySnap = await getDocFromServer(userRef);
     if (verifySnap.exists()) {
       throw new Error(`Cloud profile users/${uid} still exists after deletion`);
@@ -539,20 +1066,27 @@ async function deleteAllUserCloudDataFromServer(uid: string): Promise<void> {
   }
 }
 
-/**
- * Deletes all user data from Firestore in server-verified client batches, removes any user
- * Storage files, deletes the Firebase Auth account ONLY after cloud deletion succeeds, and
- * wipes all browser storage (localStorage, sessionStorage, IndexedDB, CacheStorage).
- */
-export async function deleteUserAccountAndData(user: User, password?: string): Promise<void> {
+export async function deleteUserAccountAndData(
+  user: User,
+  password?: string,
+  onStateChange?: (state: AccountDeletionState) => void,
+  initialStateOverride?: AccountDeletionState | null
+): Promise<AccountDeletionState> {
   let activeUser = auth?.currentUser ?? user;
   const hasPassword = activeUser.providerData.some((p) => p.providerId === 'password');
   const hasGoogle = activeUser.providerData.some((p) => p.providerId === 'google.com');
   const uid = activeUser.uid;
+  const initialState = initialStateOverride ?? getPendingAccountDeletionState(uid);
+  let resolvedShouldDeleteCloud = Boolean(activeUser.emailVerified);
+  const serverClient = getAccountDeletionServerClient();
 
-  await executeAccountDeletionPipeline({
+  return executeAccountDeletionPipeline({
     uid,
-    shouldDeleteCloudData: Boolean(db && activeUser.emailVerified),
+    email: activeUser.email || '',
+    shouldDeleteCloudData: resolvedShouldDeleteCloud,
+    initialState,
+    onStateChange,
+    requireServerAuthConfirmation: true,
     reauthenticateFirst: async () => {
       if (password && hasPassword && activeUser.email) {
         const credential = EmailAuthProvider.credential(activeUser.email, password);
@@ -566,10 +1100,95 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
         const res = await reauthenticateWithPopup(activeUser, googleProvider);
         activeUser = res.user;
       }
+      await activeUser.getIdToken(true);
     },
-    deleteCloudCollectionsAndProfile: () => deleteAllUserCloudDataFromServer(uid),
-    deleteStorageFiles: () => deleteUserStorageFiles(uid, activeUser.photoURL),
-    deleteAuthAccount: async () => {
+    verifyDeletePermissions: async ({ isResumeAfterFirestore }) => {
+      if (!db) {
+        if (!activeUser.emailVerified) {
+          resolvedShouldDeleteCloud = false;
+          return;
+        }
+        throw new AccountDeletionStageError(
+          'permissionCheck',
+          'firestore/unconfigured',
+          'قاعدة البيانات غير مهيأة حاليًا.'
+        );
+      }
+      const userSnap = await getDocFromServer(doc(db, 'users', uid));
+      if (isResumeAfterFirestore) {
+        if (userSnap.exists()) {
+          const mapped = mapDocToUserProfile(
+            activeUser,
+            userSnap.data() as Record<string, unknown>
+          );
+          if (!hasFullAppAccess(activeUser, mapped) || !activeUser.emailVerified) {
+            throw new AccountDeletionStageError(
+              'permissionCheck',
+              'permission-denied',
+              'حسابك لا يملك صلاحية حذف البيانات السحابية حاليًا، وتظل بياناتك محفوظة كما هي.'
+            );
+          }
+          resolvedShouldDeleteCloud = true;
+        } else {
+          resolvedShouldDeleteCloud = false;
+        }
+        return;
+      }
+
+      if (!userSnap.exists()) {
+        resolvedShouldDeleteCloud = false;
+        return;
+      }
+
+      const mapped = mapDocToUserProfile(activeUser, userSnap.data() as Record<string, unknown>);
+      if (!hasFullAppAccess(activeUser, mapped) || !activeUser.emailVerified) {
+        throw new AccountDeletionStageError(
+          'permissionCheck',
+          'permission-denied',
+          'حسابك لا يملك صلاحية حذف البيانات السحابية حاليًا (الحساب غير مفعّل أو مرفوض/موقوف)، وتظل بياناتك محفوظة كما هي.'
+        );
+      }
+      resolvedShouldDeleteCloud = true;
+    },
+    initServerDeletionRecord: async () => {
+      // Creates the central server-side deletion record + UID/email locks BEFORE touching any account data
+      const started = await serverClient.startAccountDeletion();
+      return {
+        operationId: started.record.operationId,
+        recoveryToken: started.recoveryToken,
+        record: started.record,
+      };
+    },
+    deleteCloudCollectionsAndProfile: async ({ operationId }) => {
+      if (operationId) {
+        await serverClient.executeServerCloudDataDeletion({ operationId });
+      }
+      if (resolvedShouldDeleteCloud && db) {
+        await deleteAllUserCloudDataFromServer(uid);
+      }
+    },
+    deleteStorageFiles: async ({ operationId }) => {
+      if (operationId) {
+        // Server executeServerCloudDataDeletion already deleted Storage cleanly; also sweep client SDK ref if configured
+        await deleteUserStorageFiles(uid, activeUser.photoURL).catch((err) => {
+          const code = err instanceof AccountDeletionStageError ? err.code : '';
+          if (code === 'storage/unauthorized' || code === 'storage/unauthenticated') {
+            return { deletedCount: 0 };
+          }
+          throw err;
+        });
+        return;
+      }
+      await deleteUserStorageFiles(uid, activeUser.photoURL);
+    },
+    deleteAuthAccount: async ({ operationId, recoveryToken }) => {
+      if (!operationId) {
+        throw new AccountDeletionStageError(
+          'auth',
+          'deletion/missing-operation-id',
+          'تعذر العثور على معرّف عملية الحذف المركزي للتحقق من حذف الحساب.'
+        );
+      }
       try {
         await deleteUser(activeUser);
       } catch (error) {
@@ -578,18 +1197,70 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
           const res = await reauthenticateWithPopup(activeUser, googleProvider);
           activeUser = res.user;
           await deleteUser(activeUser);
-        } else {
+        } else if (code !== 'auth/user-not-found') {
           throw error;
         }
       }
+
+      // Authoritative requirement: auth NEVER becomes 'succeeded' unless Admin SDK server check confirms absence
+      const verification = await serverClient.verifyAccountDeletionAuthStatus({
+        operationId,
+        recoveryToken,
+      });
+      if (
+        !verification.verifiedDeleted ||
+        verification.record.authVerificationSource !== 'admin_sdk' ||
+        verification.record.stages.auth !== 'succeeded'
+      ) {
+        throw new AccountDeletionStageError(
+          'auth',
+          verification.record.lastErrorCode || 'auth/account-still-exists',
+          verification.record.lastErrorMessage ||
+            'لم يؤكد الخادم (Firebase Admin SDK) حذف حساب المصادقة بعد.'
+        );
+      }
     },
-    clearLocalData: async () => {
-      clearUserLocalStore(uid);
-      clearCalendarPlannerStore(uid);
-      clearTourSeenOnce(uid);
-      clearAllMindraBrowserData();
+    clearLocalData: async ({ operationId, recoveryToken }) => {
+      if (!operationId) {
+        throw new AccountDeletionStageError(
+          'localCleanup',
+          'deletion/missing-operation-id',
+          'معرّف عملية الحذف المركزي مطلوب لإغلاق سجل الحذف.'
+        );
+      }
+      const stateKey = getDeletionStateStorageKey(uid);
+      if (auth) {
+        await signOut(auth).catch(() => {
+          // User already deleted on server; continue local IndexedDB cleanup without open Auth handles
+        });
+      }
+      await clearAndVerifyAllLocalBrowserData({ preserveKey: stateKey });
       setActiveStorageUid(null);
-      await clearMindraIndexedDbAndCaches();
+
+      // Finalize and lock/close the central server record BEFORE deleting the local state key
+      const closedRes = await serverClient.finalizeAndCloseAccountDeletion({
+        operationId,
+        recoveryToken,
+      });
+      if (!closedRes.closed || closedRes.record.status !== 'closed') {
+        throw new AccountDeletionStageError(
+          'localCleanup',
+          'deletion-record/close-incomplete',
+          'تعذر تأكيد إغلاق سجل الحذف المركزي على الخادم.'
+        );
+      }
+
+      clearAccountDeletionState(uid);
+      if (typeof window !== 'undefined') {
+        const leftoverState = window.localStorage.getItem(stateKey);
+        if (leftoverState !== null) {
+          throw new AccountDeletionStageError(
+            'localCleanup',
+            'local-cleanup/state-key-remained',
+            'تعذر إزالة سجل حالة حذف الحساب من LocalStorage.'
+          );
+        }
+      }
     },
     signOutAfterDelete: async () => {
       if (auth) {
@@ -599,4 +1270,536 @@ export async function deleteUserAccountAndData(user: User, password?: string): P
       }
     },
   });
+}
+
+export type AuthAccountVerificationOutcome =
+  | 'deleted'
+  | 'still_exists'
+  | 'unknown_unauthenticated'
+  | 'network_error';
+
+export interface AuthAccountVerificationResult {
+  outcome: AuthAccountVerificationOutcome;
+  user: User | null;
+  verificationSource?: 'admin_sdk' | null;
+  errorCode?: string;
+  requiresAdminSdkForAuthoritativeCheck?: boolean;
+}
+
+export async function verifyAuthAccountDuringRecoveryWithDeps(params: {
+  targetUid: string;
+  currentUser: User | null;
+  reloadUser: (user: User) => Promise<User | null>;
+  verifyWithServer?: () => Promise<{
+    verifiedDeleted: boolean;
+    authStillExists: boolean;
+    authVerificationSource?: 'admin_sdk' | null;
+    errorCode?: string;
+  }>;
+}): Promise<AuthAccountVerificationResult> {
+  const { targetUid, currentUser, reloadUser, verifyWithServer } = params;
+
+  if (verifyWithServer) {
+    try {
+      const serverCheck = await verifyWithServer();
+      if (serverCheck.verifiedDeleted && serverCheck.authVerificationSource === 'admin_sdk') {
+        return {
+          outcome: 'deleted',
+          user: null,
+          verificationSource: 'admin_sdk',
+        };
+      }
+      if (serverCheck.authStillExists) {
+        return {
+          outcome: 'still_exists',
+          user: currentUser && currentUser.uid === targetUid ? currentUser : null,
+          verificationSource: null,
+          errorCode: serverCheck.errorCode || 'auth/account-still-exists',
+        };
+      }
+    } catch (err) {
+      const code = getAuthErrorCode(err).toLowerCase();
+      if (code.includes('unavailable') || code.includes('network')) {
+        return {
+          outcome: 'network_error',
+          user: currentUser,
+          verificationSource: null,
+          errorCode: code,
+        };
+      }
+    }
+  }
+
+  if (!currentUser || currentUser.uid !== targetUid) {
+    return {
+      outcome: 'unknown_unauthenticated',
+      user: null,
+      verificationSource: null,
+      requiresAdminSdkForAuthoritativeCheck: true,
+    };
+  }
+
+  try {
+    const refreshed = await reloadUser(currentUser);
+    return {
+      outcome: 'still_exists',
+      user: refreshed ?? currentUser,
+      verificationSource: null,
+    };
+  } catch (error) {
+    const code = getAuthErrorCode(error).toLowerCase();
+    const message = error instanceof Error ? error.message.toLowerCase() : '';
+
+    // Client-only auth/user-not-found WITHOUT Admin SDK confirmation NEVER authorizes marking Auth deleted
+    if (
+      code.includes('auth/user-not-found') ||
+      code.includes('auth/user-token-expired') ||
+      code.includes('auth/user-disabled') ||
+      code.includes('auth/invalid-user-token') ||
+      message.includes('user-not-found')
+    ) {
+      return {
+        outcome: 'unknown_unauthenticated',
+        user: null,
+        verificationSource: null,
+        errorCode: 'auth/server-verification-required',
+        requiresAdminSdkForAuthoritativeCheck: true,
+      };
+    }
+
+    return {
+      outcome: 'network_error',
+      user: currentUser,
+      verificationSource: null,
+      errorCode: code || 'auth/network-request-failed',
+    };
+  }
+}
+
+export async function verifyCurrentAuthAccountForRecovery(
+  targetUid: string,
+  candidateUser?: User | null,
+  operationContext?: { operationId?: string; recoveryToken?: string }
+): Promise<AuthAccountVerificationResult> {
+  const localState = readAccountDeletionState(targetUid);
+  const operationId = operationContext?.operationId ?? localState?.operationId;
+  const recoveryToken = operationContext?.recoveryToken ?? localState?.recoveryToken;
+  const serverClient = getAccountDeletionServerClient();
+
+  return verifyAuthAccountDuringRecoveryWithDeps({
+    targetUid,
+    currentUser: candidateUser ?? auth?.currentUser ?? null,
+    reloadUser: reloadCurrentUser,
+    verifyWithServer: operationId
+      ? async () => {
+          const res = await serverClient.verifyAccountDeletionAuthStatus({
+            operationId,
+            recoveryToken,
+          });
+          syncLocalDeletionMirrorFromServer(res.record, recoveryToken);
+          return {
+            verifiedDeleted: res.verifiedDeleted,
+            authStillExists: res.authStillExists,
+            authVerificationSource: res.record.authVerificationSource,
+            errorCode: res.record.lastErrorCode || undefined,
+          };
+        }
+      : undefined,
+  });
+}
+
+export function applyVerifiedAuthRecoveryOutcome(
+  state: AccountDeletionState,
+  outcome: AuthAccountVerificationOutcome,
+  options?: { verificationSource?: 'admin_sdk' | null }
+): AccountDeletionState {
+  const next = cloneDeletionState(state);
+  const now = new Date().toISOString();
+  next.updatedAt = now;
+
+  if (outcome === 'deleted') {
+    if (options?.verificationSource !== 'admin_sdk') {
+      next.stages.auth = next.stages.auth === 'succeeded' ? 'running' : next.stages.auth;
+      next.authVerificationSource = null;
+      next.status = 'failed';
+      next.failedStage = 'auth';
+      next.lastErrorCode = 'auth/server-verification-required';
+      next.lastErrorMessage =
+        'يلزم التحقق الخادمي الموثوق عبر Firebase Admin SDK قبل اعتبار حذف حساب المصادقة مكتملًا.';
+      next.history.push({
+        stage: 'auth',
+        status: 'failed',
+        at: now,
+        errorCode: 'auth/server-verification-required',
+        errorMessage: 'Refused to promote auth stage without Admin SDK verification',
+      });
+      return next;
+    }
+
+    next.stages.auth = 'succeeded';
+    next.authVerificationSource = 'admin_sdk';
+    next.serverStatus = 'auth_verified_deleted';
+    if (next.failedStage === 'auth') {
+      next.failedStage = null;
+      next.lastErrorCode = null;
+      next.lastErrorMessage = null;
+    }
+    next.status = 'failed';
+    next.history.push({
+      stage: 'auth',
+      status: 'succeeded',
+      at: now,
+      errorMessage: 'Authoritatively verified via Admin SDK that Firebase Auth account was deleted',
+    });
+    return next;
+  }
+
+  if (outcome === 'still_exists') {
+    next.stages.auth = 'failed';
+    next.authVerificationSource = null;
+    next.status = 'failed';
+    next.failedStage = 'auth';
+    next.lastErrorCode = 'auth/account-still-exists';
+    next.lastErrorMessage =
+      'حساب المصادقة (Firebase Auth) لا يزال موجودًا ولم يُحذف قبل انقطاع العملية. أعد المصادقة لاستكمال الحذف.';
+    next.history.push({
+      stage: 'auth',
+      status: 'failed',
+      at: now,
+      errorCode: 'auth/account-still-exists',
+      errorMessage: 'Verified on recovery that Firebase Auth account still exists',
+    });
+    return next;
+  }
+
+  return next;
+}
+
+export interface InterruptedDeletionRecoveryDeps {
+  pendingState: AccountDeletionState;
+  probeAuthAccount: () => Promise<AuthAccountVerificationResult>;
+  runLocalCleanupOnly: (resolvedState: AccountDeletionState) => Promise<AccountDeletionState>;
+  runRemainingDeletionPipeline: (
+    resolvedState: AccountDeletionState,
+    activeUser: User
+  ) => Promise<AccountDeletionState>;
+  persistResolvedState?: (state: AccountDeletionState) => void;
+  onStateChange?: (state: AccountDeletionState) => void;
+}
+
+export async function recoverInterruptedAccountDeletionWithDeps(
+  deps: InterruptedDeletionRecoveryDeps
+): Promise<AccountDeletionState> {
+  const { pendingState } = deps;
+
+  if (
+    pendingState.stages.auth === 'succeeded' &&
+    pendingState.authVerificationSource === 'admin_sdk'
+  ) {
+    return deps.runLocalCleanupOnly(cloneDeletionState(pendingState));
+  }
+
+  if (pendingState.stages.auth === 'running' || pendingState.stages.auth === 'succeeded') {
+    const verification = await deps.probeAuthAccount();
+
+    if (verification.outcome === 'deleted' && verification.verificationSource === 'admin_sdk') {
+      const resolved = applyVerifiedAuthRecoveryOutcome(pendingState, 'deleted', {
+        verificationSource: 'admin_sdk',
+      });
+      if (deps.persistResolvedState) {
+        deps.persistResolvedState(resolved);
+      } else {
+        tryWriteAccountDeletionState(resolved, 'auth');
+      }
+      deps.onStateChange?.(cloneDeletionState(resolved));
+      return deps.runLocalCleanupOnly(resolved);
+    }
+
+    if (verification.outcome === 'still_exists' && verification.user) {
+      const resolved = applyVerifiedAuthRecoveryOutcome(pendingState, 'still_exists');
+      if (deps.persistResolvedState) {
+        deps.persistResolvedState(resolved);
+      } else {
+        tryWriteAccountDeletionState(resolved, 'auth');
+      }
+      deps.onStateChange?.(cloneDeletionState(resolved));
+      return deps.runRemainingDeletionPipeline(resolved, verification.user);
+    }
+
+    if (verification.outcome === 'still_exists' && !verification.user) {
+      const resolved = applyVerifiedAuthRecoveryOutcome(pendingState, 'still_exists');
+      if (deps.persistResolvedState) {
+        deps.persistResolvedState(resolved);
+      } else {
+        tryWriteAccountDeletionState(resolved, 'auth');
+      }
+      deps.onStateChange?.(cloneDeletionState(resolved));
+      throw new AccountDeletionStageError(
+        'auth',
+        'auth/account-still-exists',
+        resolved.lastErrorMessage ||
+          'حساب المصادقة لا يزال موجودًا على الخادم؛ سجل الدخول وأعد المصادقة لاستكمال الحذف.',
+        cloneDeletionState(resolved)
+      );
+    }
+
+    if (verification.outcome === 'unknown_unauthenticated') {
+      const now = new Date().toISOString();
+      const unresolvedMessage =
+        'تعذر التحقق من حذف حساب Firebase Auth لعدم توفر تأكيد خادمي أو جلسة نشطة. تبقى مرحلة المصادقة غير محسومة ولا يُعد الحذف مكتملًا ولا يُحذف سجل حالة الحذف ولا يُسمح بإعادة التسجيل قبل تحقق موثوق عبر Firebase Admin SDK.';
+      const unresolvedState = cloneDeletionState(pendingState);
+      unresolvedState.stages.auth = 'running';
+      unresolvedState.authVerificationSource = null;
+      unresolvedState.status = 'failed';
+      unresolvedState.failedStage = 'auth';
+      unresolvedState.lastErrorCode = 'auth/verification-required-signed-out';
+      unresolvedState.lastErrorMessage = unresolvedMessage;
+      unresolvedState.updatedAt = now;
+      unresolvedState.history.push({
+        stage: 'auth',
+        status: 'running',
+        at: now,
+        errorCode: 'auth/verification-required-signed-out',
+        errorMessage: 'Auth deletion remains unverified without authoritative Admin SDK confirmation',
+      });
+      if (deps.persistResolvedState) {
+        deps.persistResolvedState(unresolvedState);
+      } else {
+        tryWriteAccountDeletionState(unresolvedState, 'auth');
+      }
+      deps.onStateChange?.(cloneDeletionState(unresolvedState));
+
+      throw new AccountDeletionStageError(
+        'auth',
+        'auth/verification-required-signed-out',
+        unresolvedMessage,
+        cloneDeletionState(unresolvedState)
+      );
+    }
+
+    throw new AccountDeletionStageError(
+      'auth',
+      verification.errorCode || 'auth/network-request-failed',
+      'تعذر التحقق من حالة حساب المصادقة حاليًا بسبب الشبكة. أعد المحاولة بعد التحقق من الاتصال.',
+      cloneDeletionState(pendingState)
+    );
+  }
+
+  const verification = await deps.probeAuthAccount();
+  if (verification.outcome === 'deleted' && verification.verificationSource === 'admin_sdk') {
+    const resolved = applyVerifiedAuthRecoveryOutcome(pendingState, 'deleted', {
+      verificationSource: 'admin_sdk',
+    });
+    return deps.runLocalCleanupOnly(resolved);
+  }
+  if (verification.outcome === 'still_exists' && verification.user) {
+    return deps.runRemainingDeletionPipeline(cloneDeletionState(pendingState), verification.user);
+  }
+  throw new AccountDeletionStageError(
+    'auth',
+    verification.errorCode || 'auth/verification-required-signed-out',
+    'يلزم وجود جلسة مصادقة صالحة لاستكمال حذف الحساب.',
+    cloneDeletionState(pendingState)
+  );
+}
+
+export async function retryPendingLocalCleanup(
+  pendingState: AccountDeletionState,
+  onStateChange?: (state: AccountDeletionState) => void
+): Promise<AccountDeletionState> {
+  if (
+    pendingState.stages.auth !== 'succeeded' ||
+    pendingState.authVerificationSource !== 'admin_sdk' ||
+    !pendingState.operationId
+  ) {
+    throw new AccountDeletionStageError(
+      'auth',
+      'auth/server-verification-required',
+      'لا يمكن إغلاق الحذف وتنظيف السجل قبل التحقق الخادمي الموثوق عبر Firebase Admin SDK.',
+      cloneDeletionState(pendingState)
+    );
+  }
+
+  const serverClient = getAccountDeletionServerClient();
+  const operationId = pendingState.operationId;
+  const recoveryToken = pendingState.recoveryToken;
+
+  return executeAccountDeletionPipeline({
+    uid: pendingState.uid,
+    email: pendingState.email,
+    shouldDeleteCloudData: false,
+    initialState: pendingState,
+    onStateChange,
+    requireServerAuthConfirmation: true,
+    reauthenticateFirst: async () => {
+      // Auth deletion was authoritatively verified via Admin SDK
+    },
+    verifyDeletePermissions: async () => {
+      // Cloud data & Auth verified deleted by server record
+    },
+    deleteCloudCollectionsAndProfile: async () => {},
+    deleteStorageFiles: async () => {},
+    deleteAuthAccount: async () => {},
+    clearLocalData: async () => {
+      const stateKey = getDeletionStateStorageKey(pendingState.uid);
+      if (auth) {
+        await signOut(auth).catch(() => {});
+      }
+      await clearAndVerifyAllLocalBrowserData({ preserveKey: stateKey });
+      setActiveStorageUid(null);
+
+      const closeRes = await serverClient.finalizeAndCloseAccountDeletion({
+        operationId,
+        recoveryToken,
+      });
+      if (!closeRes.closed || closeRes.record.status !== 'closed') {
+        throw new AccountDeletionStageError(
+          'localCleanup',
+          'deletion-record/close-incomplete',
+          'تعذر إغلاق سجل الحذف المركزي على الخادم.'
+        );
+      }
+
+      clearAccountDeletionState(pendingState.uid);
+      if (typeof window !== 'undefined' && window.localStorage.getItem(stateKey) !== null) {
+        throw new AccountDeletionStageError(
+          'localCleanup',
+          'local-cleanup/state-key-remained',
+          'تعذر إزالة سجل حالة حذف الحساب من LocalStorage.'
+        );
+      }
+    },
+    signOutAfterDelete: async () => {
+      if (auth) {
+        await signOut(auth).catch(() => {});
+      }
+    },
+  });
+}
+
+/**
+ * Manual browser cleanup clears app caches/IndexedDB locally while NEVER promoting `stages.auth`
+ * to `'succeeded'`, NEVER deleting the local deletion state, and NEVER closing the server record.
+ */
+export async function completeLocalCleanupAfterConfirmedSignedOutAuth(
+  pendingState: AccountDeletionState,
+  onStateChange?: (state: AccountDeletionState) => void
+): Promise<AccountDeletionState> {
+  const stateKey = getDeletionStateStorageKey(pendingState.uid);
+  if (auth) {
+    await signOut(auth).catch(() => {});
+  }
+  await clearAndVerifyAllLocalBrowserData({ preserveKey: stateKey });
+  setActiveStorageUid(null);
+
+  const unresolvedState = cloneDeletionState(pendingState);
+  const now = new Date().toISOString();
+  // NEVER mark Auth as 'succeeded' or deletion as 'completed' from manual browser cleanup
+  unresolvedState.stages.auth = 'running';
+  unresolvedState.authVerificationSource = null;
+  unresolvedState.stages.localCleanup = 'pending';
+  unresolvedState.status = 'failed';
+  unresolvedState.failedStage = 'auth';
+  unresolvedState.lastErrorCode = 'auth/verification-required-signed-out';
+  unresolvedState.lastErrorMessage =
+    'تم مسح ذاكرة التطبيق المحلية مؤقتًا، لكن اختيار تنظيف المتصفح لا يُعد دليلًا على نجاح حذف حساب Firebase Auth. تبقى مرحلة المصادقة غير محسومة ولم يتم التحقق من الحذف لعدم وجود تأكيد خادمي، ويُحتفظ بسجل حالة الحذف ويُمنع إعادة التسجيل حتى يتم التحقق الموثوق عبر Firebase Admin SDK.';
+  unresolvedState.updatedAt = now;
+  unresolvedState.history.push({
+    stage: 'auth',
+    status: 'running',
+    at: now,
+    errorCode: 'auth/verification-required-signed-out',
+    errorMessage:
+      'Local browser caches cleared manually, but Firebase Auth deletion remains unverified and unresolved without server confirmation',
+  });
+
+  writeAccountDeletionState(unresolvedState, 'auth');
+  onStateChange?.(cloneDeletionState(unresolvedState));
+
+  throw new AccountDeletionStageError(
+    'auth',
+    'auth/verification-required-signed-out',
+    unresolvedState.lastErrorMessage,
+    cloneDeletionState(unresolvedState)
+  );
+}
+
+export async function verifyEmailPasswordAndCompleteSignedOutDeletion(
+  pendingState: AccountDeletionState,
+  password: string,
+  onStateChange?: (state: AccountDeletionState) => void
+): Promise<AccountDeletionState> {
+  if (!auth) {
+    throw new AccountDeletionStageError(
+      'auth',
+      'auth/unconfigured',
+      'إعدادات Firebase غير مكتملة بعد.',
+      cloneDeletionState(pendingState)
+    );
+  }
+  if (!pendingState.email || !password) {
+    throw new AccountDeletionStageError(
+      'auth',
+      'auth/missing-credentials',
+      'أدخل كلمة المرور للتحقق الآمن من حالة حساب المصادقة.',
+      cloneDeletionState(pendingState)
+    );
+  }
+
+  const serverClient = getAccountDeletionServerClient();
+
+  try {
+    const cred = await signInWithEmailAndPassword(auth, pendingState.email, password);
+    if (cred.user.uid !== pendingState.uid) {
+      throw new AccountDeletionStageError(
+        'auth',
+        'auth/user-mismatch',
+        'الحساب المسجّل لا يطابق معرّف الحساب الجاري حذفه.',
+        cloneDeletionState(pendingState)
+      );
+    }
+    const stillExistsState = applyVerifiedAuthRecoveryOutcome(pendingState, 'still_exists');
+    tryWriteAccountDeletionState(stillExistsState, 'auth');
+    onStateChange?.(cloneDeletionState(stillExistsState));
+    return deleteUserAccountAndData(cred.user, password, onStateChange, stillExistsState);
+  } catch (error) {
+    if (error instanceof AccountDeletionStageError) {
+      throw error;
+    }
+
+    // If an operationId exists, query Admin SDK authoritatively instead of guessing from browser error codes
+    if (pendingState.operationId) {
+      const checkRes = await serverClient.verifyAccountDeletionAuthStatus({
+        operationId: pendingState.operationId,
+        recoveryToken: pendingState.recoveryToken,
+      });
+      const updated = syncLocalDeletionMirrorFromServer(checkRes.record, pendingState.recoveryToken);
+      onStateChange?.(cloneDeletionState(updated));
+
+      if (checkRes.verifiedDeleted && checkRes.record.authVerificationSource === 'admin_sdk') {
+        const verified = applyVerifiedAuthRecoveryOutcome(updated, 'deleted', {
+          verificationSource: 'admin_sdk',
+        });
+        tryWriteAccountDeletionState(verified, 'auth');
+        onStateChange?.(cloneDeletionState(verified));
+        return retryPendingLocalCleanup(verified, onStateChange);
+      }
+      if (checkRes.authStillExists) {
+        throw new AccountDeletionStageError(
+          'auth',
+          'auth/account-still-exists',
+          'أكد الخادم أن حساب Firebase Auth لا يزال موجودًا؛ تحقق من صحة كلمة المرور لإتمام الحذف.',
+          cloneDeletionState(updated)
+        );
+      }
+    }
+
+    const code = getAuthErrorCode(error).toLowerCase();
+    throw new AccountDeletionStageError(
+      'auth',
+      code || 'auth/server-verification-required',
+      'تعذر التحقق الخادمي من حالة حذف الحساب عبر المتصفح وحده؛ تبقى حالة المصادقة غير محسومة حتى التحقق عبر الخادم.',
+      cloneDeletionState(pendingState)
+    );
+  }
 }

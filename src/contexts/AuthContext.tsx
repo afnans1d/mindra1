@@ -1,16 +1,29 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  findRecoverableAccountDeletionState,
+  tryWriteAccountDeletionState,
+  type AccountDeletionState,
+} from '../lib/accountDeletionState';
 import { auth, isFirebaseConfigured, testFirestoreConnection } from '../lib/firebase';
 import { toArabicErrorMessage } from '../lib/firestoreError';
 import { setActiveStorageUid } from '../lib/sync/offlineStore';
 import {
+  applyVerifiedAuthRecoveryOutcome,
+  completeLocalCleanupAfterConfirmedSignedOutAuth,
   deleteUserAccountAndData,
   ensureUserProfile,
+  getPendingAccountDeletionState,
+  inspectAuthenticatedAccountDeletionServer,
+  recoverInterruptedAccountDeletionWithDeps,
   reloadCurrentUser,
+  retryPendingLocalCleanup,
   signOutUser,
   subscribeUserProfile,
   updateUserDisplayName,
   updateUserPreferences,
+  verifyCurrentAuthAccountForRecovery,
+  verifyEmailPasswordAndCompleteSignedOutDeletion,
 } from '../services/authService';
 import {
   getOrCreateBrowserDeviceId,
@@ -51,11 +64,16 @@ interface AuthContextValue {
   firebaseReady: boolean;
   connectionState: 'checking' | 'online' | 'offline' | 'unconfigured';
   authError: string | null;
+  deletionState: AccountDeletionState | null;
   refreshSession: () => Promise<void>;
   recheckDeviceAccess: () => Promise<void>;
   saveDisplayName: (name: string) => Promise<void>;
   savePreferences: (prefs: UserPreferences) => Promise<void>;
   deleteAccount: (password?: string) => Promise<void>;
+  resumeAccountDeletion: (
+    password?: string,
+    options?: { confirmManualLocalCleanup?: boolean }
+  ) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -78,6 +96,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isNewAccount, setIsNewAccount] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [deletionState, setDeletionState] = useState<AccountDeletionState | null>(null);
   const [deviceVerification, setDeviceVerification] = useState<DeviceVerificationResult>(
     createIdleDeviceResult
   );
@@ -89,6 +108,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const inFlightDeviceCheckRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const verifiedUidRef = useRef<string | null>(null);
   const activeUidRef = useRef<string | null>(null);
+  const isDeletingAccountRef = useRef(false);
 
   const applyProfileVisualPrefs = useCallback(
     (userProfile: UserProfile) => {
@@ -152,7 +172,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return task;
   }, []);
 
-  const clearLocalSessionState = useCallback(() => {
+  const clearLocalSessionState = useCallback((preserveDeletionState = false) => {
     verifiedUidRef.current = null;
     inFlightDeviceCheckRef.current = null;
     activeUidRef.current = null;
@@ -160,6 +180,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setProfile(null);
     setIsNewAccount(false);
     setAuthError(null);
+    if (!preserveDeletionState) {
+      setDeletionState(null);
+    }
     setDeviceVerification(createIdleDeviceResult());
   }, []);
 
@@ -169,13 +192,91 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeUidRef.current = firebaseUser?.uid ?? null;
 
       if (!firebaseUser) {
-        clearLocalSessionState();
+        if (isDeletingAccountRef.current) {
+          clearLocalSessionState(true);
+          setAuthReady(true);
+          return;
+        }
+        clearLocalSessionState(false);
+        setDeletionState(findRecoverableAccountDeletionState());
         setAuthReady(true);
         return;
       }
 
       setUser(firebaseUser);
       setAuthError(null);
+
+      // Do NOT resurrect a deleted /users/{uid} doc if a resumable deletion already wiped Firestore
+      let pendingDeletion = getPendingAccountDeletionState(firebaseUser.uid);
+      if (!pendingDeletion) {
+        try {
+          const serverInspection = await inspectAuthenticatedAccountDeletionServer();
+          if (activeUidRef.current !== firebaseUser.uid) return;
+          if (serverInspection.hasUnresolvedDeletion && serverInspection.mirrorState) {
+            pendingDeletion = serverInspection.mirrorState;
+            setDeletionState(pendingDeletion);
+            setProfile(null);
+            verifiedUidRef.current = null;
+            setDeviceVerification(createIdleDeviceResult());
+
+            if (serverInspection.action === 'blocked_duplicate_account') {
+              await signOutUser(firebaseUser.uid).catch(() => {});
+              setAuthReady(true);
+              return;
+            }
+          }
+        } catch {
+          // Defer fail-closed server error handling to ensureUserProfile
+        }
+      }
+
+      setDeletionState(pendingDeletion);
+      if (
+        pendingDeletion &&
+        pendingDeletion.status !== 'completed' &&
+        pendingDeletion.serverStatus !== 'closed' &&
+        (pendingDeletion.stages.firestore === 'succeeded' ||
+          pendingDeletion.stages.auth === 'running' ||
+          pendingDeletion.stages.auth === 'succeeded' ||
+          pendingDeletion.serverStatus === 'auth_verified_deleted')
+      ) {
+        setProfile(null);
+        verifiedUidRef.current = null;
+        setDeviceVerification(createIdleDeviceResult());
+
+        if (pendingDeletion.stages.auth === 'running') {
+          try {
+            const verification = await verifyCurrentAuthAccountForRecovery(
+              firebaseUser.uid,
+              firebaseUser,
+              {
+                operationId: pendingDeletion.operationId,
+                recoveryToken: pendingDeletion.recoveryToken,
+              }
+            );
+            if (
+              (verification.outcome === 'deleted' &&
+                verification.verificationSource === 'admin_sdk') ||
+              verification.outcome === 'still_exists'
+            ) {
+              const resolved = applyVerifiedAuthRecoveryOutcome(
+                pendingDeletion,
+                verification.outcome,
+                { verificationSource: verification.verificationSource }
+              );
+              tryWriteAccountDeletionState(resolved, 'auth');
+              if (!activeUidRef.current || activeUidRef.current === firebaseUser.uid) {
+                setDeletionState(resolved);
+              }
+            }
+          } catch {
+            // Keep pendingDeletion as auth:running if probe hits transient error
+          }
+        }
+
+        setAuthReady(true);
+        return;
+      }
 
       try {
         const { profile: userProfile, isNewAccount: createdNow } =
@@ -229,7 +330,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Live Firestore profile subscription + automatic clean sign-out when account is deleted remotely
   useEffect(() => {
-    if (!isFirebaseConfigured || !user || !user.emailVerified) return;
+    if (
+      !isFirebaseConfigured ||
+      !user ||
+      !user.emailVerified ||
+      (deletionState?.status !== 'completed' && deletionState?.stages.firestore === 'succeeded')
+    ) {
+      return;
+    }
 
     const unsubscribe = subscribeUserProfile(
       user,
@@ -251,8 +359,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Ignore transient offline listener warnings; existing state handles retry
       },
       () => {
-        // Account profile deleted from another device -> sign out & wipe cache cleanly
+        // Never treat local deletion pipeline progress as remote deletion
         const uid = user.uid;
+        if (isDeletingAccountRef.current || getPendingAccountDeletionState(uid)) {
+          return;
+        }
         clearLocalSessionState();
         void signOutUser(uid).catch(() => {});
       }
@@ -261,7 +372,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       unsubscribe();
     };
-  }, [applyProfileVisualPrefs, clearLocalSessionState, runDeviceVerification, user]);
+  }, [
+    applyProfileVisualPrefs,
+    clearLocalSessionState,
+    deletionState?.stages.firestore,
+    deletionState?.status,
+    runDeviceVerification,
+    user,
+  ]);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
@@ -335,19 +453,110 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsNewAccount(false);
   }, []);
 
+  const resumeAccountDeletion = useCallback(
+    async (password?: string, options?: { confirmManualLocalCleanup?: boolean }) => {
+      const targetUser = auth?.currentUser ?? user;
+      const activePending =
+        (targetUser ? getPendingAccountDeletionState(targetUser.uid) : null) ??
+        deletionState ??
+        findRecoverableAccountDeletionState();
+
+      if (
+        activePending &&
+        activePending.status !== 'completed' &&
+        activePending.serverStatus !== 'closed' &&
+        (activePending.stages.auth === 'succeeded' ||
+          activePending.stages.auth === 'running' ||
+          activePending.serverStatus === 'auth_verified_deleted')
+      ) {
+        isDeletingAccountRef.current = true;
+        try {
+          let finalState: AccountDeletionState;
+          if (activePending.stages.auth === 'running' && options?.confirmManualLocalCleanup) {
+            finalState = await completeLocalCleanupAfterConfirmedSignedOutAuth(
+              activePending,
+              setDeletionState
+            );
+          } else if (
+            activePending.stages.auth === 'running' &&
+            (!targetUser || targetUser.uid !== activePending.uid) &&
+            password?.trim()
+          ) {
+            finalState = await verifyEmailPasswordAndCompleteSignedOutDeletion(
+              activePending,
+              password.trim(),
+              setDeletionState
+            );
+          } else {
+            finalState = await recoverInterruptedAccountDeletionWithDeps({
+              pendingState: activePending,
+              probeAuthAccount: () =>
+                verifyCurrentAuthAccountForRecovery(activePending.uid, targetUser, {
+                  operationId: activePending.operationId,
+                  recoveryToken: activePending.recoveryToken,
+                }),
+              runLocalCleanupOnly: (resolvedState) =>
+                retryPendingLocalCleanup(resolvedState, setDeletionState),
+              runRemainingDeletionPipeline: (resolvedState, activeUser) =>
+                deleteUserAccountAndData(activeUser, password, setDeletionState, resolvedState),
+              onStateChange: setDeletionState,
+            });
+          }
+
+          if (finalState.status === 'completed') {
+            clearLocalSessionState(false);
+          }
+        } catch (err) {
+          const latest =
+            getPendingAccountDeletionState(activePending.uid) ??
+            findRecoverableAccountDeletionState();
+          if (latest) {
+            setDeletionState(latest);
+          }
+          throw err;
+        } finally {
+          isDeletingAccountRef.current = false;
+        }
+        return;
+      }
+
+      if (targetUser) {
+        isDeletingAccountRef.current = true;
+        try {
+          const finalState = await deleteUserAccountAndData(
+            targetUser,
+            password,
+            (nextState) => {
+              setDeletionState(nextState);
+            }
+          );
+          if (finalState.status === 'completed') {
+            clearLocalSessionState(false);
+          }
+        } catch (err) {
+          const latest = getPendingAccountDeletionState(targetUser.uid);
+          if (latest) {
+            setDeletionState(latest);
+          }
+          throw err;
+        } finally {
+          isDeletingAccountRef.current = false;
+        }
+      }
+    },
+    [clearLocalSessionState, deletionState, user]
+  );
+
   const deleteAccount = useCallback(
     async (password?: string) => {
-      const targetUser = auth?.currentUser ?? user;
-      if (!targetUser) return;
-      await deleteUserAccountAndData(targetUser, password);
-      clearLocalSessionState();
+      await resumeAccountDeletion(password);
     },
-    [clearLocalSessionState, user]
+    [resumeAccountDeletion]
   );
 
   const logout = useCallback(async () => {
     const uid = user?.uid;
-    clearLocalSessionState();
+    clearLocalSessionState(false);
     await signOutUser(uid);
   }, [clearLocalSessionState, user]);
 
@@ -375,11 +584,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         firebaseReady: isFirebaseConfigured,
         connectionState,
         authError,
+        deletionState,
         refreshSession,
         recheckDeviceAccess,
         saveDisplayName,
         savePreferences,
         deleteAccount,
+        resumeAccountDeletion,
         logout,
       }}
     >

@@ -80,6 +80,25 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId)/habits/$(habitId));
     }
 
+    function hasUidDeletionLock(userId) {
+      return exists(/databases/$(database)/documents/accountDeletionLocks/$(('uid_' + userId)));
+    }
+
+    function hasEmailDeletionLock() {
+      return ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0
+        && exists(
+          /databases/$(database)/documents/accountDeletionLocks/$(
+            ('email_' + hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower())
+          )
+        );
+    }
+
+    function hasUnresolvedDeletionLock(userId) {
+      return hasUidDeletionLock(userId) || hasEmailDeletionLock();
+    }
+
     // --- Validation Blueprints ---
     function isValidPreferences(prefs) {
       return prefs is map
@@ -393,6 +412,7 @@ service cloud.firestore {
 
       allow create: if isValidId(userId)
         && isVerifiedOwner(userId)
+        && !hasUnresolvedDeletionLock(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == request.auth.uid
         && incoming().accountStatus == 'pending'
@@ -597,6 +617,23 @@ service cloud.firestore {
 
         allow delete: if isValidId(userId) && isValidId(goalId) && hasAppAccess(userId);
       }
+    }
+
+    // Central server-managed account deletion audit/state records (clients can ONLY read their own single doc by ID; NEVER list/create/update/delete)
+    match /accountDeletionRecords/{operationId} {
+      allow get: if isValidId(operationId)
+        && ((isSignedIn() && resource != null && resource.data.uid == request.auth.uid) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Server-managed deletion locks keyed by uid_{uid} or email_{sha256(email)} (zero direct client read/write to prevent tampering and enumeration)
+    match /accountDeletionLocks/{lockKey} {
+      allow read, write: if false;
+    }
+
+    // Server-managed pre-auth rate limit buckets (zero client access)
+    match /preAuthRateLimits/{bucketKey} {
+      allow read, write: if false;
     }
   }
 }

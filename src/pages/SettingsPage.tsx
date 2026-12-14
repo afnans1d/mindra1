@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   CloudOff,
   Globe,
   KeyRound,
+  Loader2,
   LogOut,
   Moon,
   RefreshCw,
@@ -13,6 +16,7 @@ import {
   Sun,
   Trash2,
   Wifi,
+  XCircle,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { requestNewUserGuideReplay } from '../components/common/NewUserGuideTubes';
@@ -21,16 +25,39 @@ import { useLocale } from '../contexts/LocaleContext';
 import { useMindraData } from '../contexts/MindraDataContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
+import {
+  AccountDeletionStageError,
+  DELETION_STAGE_LABELS,
+  type DeletionStageKey,
+} from '../lib/accountDeletionState';
 import { toArabicErrorMessage } from '../lib/firestoreError';
 import { sendPasswordReset } from '../services/authService';
 import type { LocaleCode } from '../types/user';
+
+const SETTINGS_DELETION_STAGES: DeletionStageKey[] = [
+  'reauth',
+  'permissionCheck',
+  'firestore',
+  'storage',
+  'auth',
+  'localCleanup',
+];
 
 interface SettingsPageProps {
   onShowGuide?: () => void;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
-  const { user, profile, saveDisplayName, savePreferences, deleteAccount, logout } = useAuth();
+  const {
+    user,
+    profile,
+    deletionState,
+    saveDisplayName,
+    savePreferences,
+    deleteAccount,
+    resumeAccountDeletion,
+    logout,
+  } = useAuth();
   const { syncStatus, flushPendingQueue, reloadAll } = useMindraData();
   const { theme, setTheme } = useTheme();
   const { locale, isRtl, setLocale, t } = useLocale();
@@ -50,18 +77,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [deleteStepOpen, setDeleteStepOpen] = useState(false);
+  const [deleteStepOpen, setDeleteStepOpen] = useState(() => deletionState?.status === 'failed');
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletePassword, setDeletePassword] = useState('');
   const [needsPasswordReauth, setNeedsPasswordReauth] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
+  useEffect(() => {
+    if (deletionState?.status === 'failed') {
+      setDeleteStepOpen(true);
+    }
+  }, [deletionState?.status]);
+
   const isPasswordProvider = user?.providerData.some((p) => p.providerId === 'password') ?? false;
   const RowChevron = isRtl ? ChevronLeft : ChevronRight;
   const deleteKeyword = locale === 'en' ? 'DELETE' : 'حذف';
+  const hasFailedDeletionToResume = Boolean(
+    deletionState && deletionState.status === 'failed'
+  );
   const isDeleteConfirmed =
-    deleteConfirmText.trim() === 'حذف' || deleteConfirmText.trim().toUpperCase() === 'DELETE';
+    hasFailedDeletionToResume ||
+    deleteConfirmText.trim() === 'حذف' ||
+    deleteConfirmText.trim().toUpperCase() === 'DELETE';
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,7 +171,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
     setDeleteError(null);
     setErrorMessage(null);
     try {
-      await deleteAccount(deletePassword.trim() || undefined);
+      if (hasFailedDeletionToResume) {
+        await resumeAccountDeletion(deletePassword.trim() || undefined);
+      } else {
+        await deleteAccount(deletePassword.trim() || undefined);
+      }
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -507,29 +549,59 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
               </div>
             </div>
 
+            {deletionState && (deleteBusy || deletionState.status === 'failed') && (
+              <ul className="space-y-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-3 text-xs">
+                {SETTINGS_DELETION_STAGES.map((stageKey) => {
+                  const st = deletionState.stages[stageKey];
+                  const label = DELETION_STAGE_LABELS[stageKey][locale === 'en' ? 'en' : 'ar'];
+                  return (
+                    <li key={stageKey} className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-primary)] font-medium">{label}</span>
+                      <span className="inline-flex items-center gap-1 shrink-0 font-semibold">
+                        {st === 'succeeded' && (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                        )}
+                        {st === 'failed' && (
+                          <XCircle className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                        )}
+                        {st === 'running' && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
+                        )}
+                        {st === 'pending' && (
+                          <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
             <div className="space-y-3">
-              <div>
-                <label
-                  htmlFor="confirm-delete-input"
-                  className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
-                >
-                  {t(
-                    'اكتب كلمة «حذف» للتأكيد النهائي:',
-                    'Type "DELETE" to confirm permanently:'
-                  )}
-                </label>
-                <input
-                  id="confirm-delete-input"
-                  type="text"
-                  value={deleteConfirmText}
-                  onChange={(e) => {
-                    setDeleteConfirmText(e.target.value);
-                    if (deleteError) setDeleteError(null);
-                  }}
-                  placeholder={deleteKeyword}
-                  className="w-full min-w-0 sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm outline-none focus:outline-none focus-visible:outline-none focus:border-[var(--status-danger)] focus:ring-2 focus:ring-[var(--status-danger-soft)] transition"
-                />
-              </div>
+              {!hasFailedDeletionToResume && (
+                <div>
+                  <label
+                    htmlFor="confirm-delete-input"
+                    className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
+                  >
+                    {t(
+                      'اكتب كلمة «حذف» للتأكيد النهائي:',
+                      'Type "DELETE" to confirm permanently:'
+                    )}
+                  </label>
+                  <input
+                    id="confirm-delete-input"
+                    type="text"
+                    value={deleteConfirmText}
+                    onChange={(e) => {
+                      setDeleteConfirmText(e.target.value);
+                      if (deleteError) setDeleteError(null);
+                    }}
+                    placeholder={deleteKeyword}
+                    className="w-full min-w-0 sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm outline-none focus:outline-none focus-visible:outline-none focus:border-[var(--status-danger)] focus:ring-2 focus:ring-[var(--status-danger-soft)] transition"
+                  />
+                </div>
+              )}
 
               {needsPasswordReauth && isPasswordProvider && (
                 <div>
@@ -554,12 +626,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
                 </div>
               )}
 
-              {deleteError && (
+              {(deleteError || (hasFailedDeletionToResume && deletionState?.lastErrorMessage)) && (
                 <p
                   role="alert"
                   className="rounded-xl bg-[var(--bg-surface)] border border-[var(--status-danger)]/35 px-3.5 py-2 text-xs font-semibold text-[var(--status-danger)]"
                 >
-                  {deleteError}
+                  {deleteError ||
+                    (deletionState?.failedStage
+                      ? toArabicErrorMessage(
+                          new AccountDeletionStageError(
+                            deletionState.failedStage,
+                            deletionState.lastErrorCode || 'unknown',
+                            deletionState.lastErrorMessage || ''
+                          )
+                        )
+                      : deletionState?.lastErrorMessage)}
                 </p>
               )}
             </div>
@@ -577,7 +658,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
               >
                 {deleteBusy
                   ? t('جارٍ الحذف...', 'Deleting...')
-                  : t('تأكيد حذف الحساب نهائيًا', 'Confirm permanent deletion')}
+                  : hasFailedDeletionToResume
+                    ? t('استكمال حذف الحساب', 'Resume account deletion')
+                    : t('تأكيد حذف الحساب نهائيًا', 'Confirm permanent deletion')}
               </button>
               <button
                 type="button"

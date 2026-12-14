@@ -26,12 +26,12 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
         <div className="flex items-center gap-2">
           <MindraWordmark className="h-6 sm:h-7" />
         </div>
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={toggleLocale}
             aria-label={t('Switch to English', 'التبديل إلى العربية')}
-            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full ios-glass-floating text-[11px] sm:text-xs font-extrabold text-[var(--text-primary)] active:scale-95 transition-transform"
+            className="flex h-11 w-11 items-center justify-center rounded-full ios-glass-floating text-xs font-extrabold text-[var(--text-primary)] active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
           >
             {locale === 'ar' ? 'EN' : 'ع'}
           </button>
@@ -43,86 +43,74 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
                 ? t('الوضع الفاتح', 'Light mode')
                 : t('الوضع الداكن', 'Dark mode')
             }
-            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full ios-glass-floating text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-95 transition-all"
+            className="flex h-11 w-11 items-center justify-center rounded-full ios-glass-floating text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
         </div>
       </header>
 
-      {/* Main Content — proportioned to fit a single iPhone screen cleanly */}
-      <main className="flex-1 w-full max-w-[440px] lg:max-w-5xl mx-auto px-5 sm:px-8 pt-3 pb-safe sm:py-10 flex flex-col justify-center">
-        <div className="flex flex-col gap-6 sm:gap-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12">
-          {/* Hero Copy */}
-          <div className="lg:col-span-6 space-y-2.5 sm:space-y-4">
-            <h1 className="font-display text-[22px] sm:text-[32px] lg:text-[2.65rem] font-extrabold leading-[1.28] lg:leading-[1.2] tracking-tight text-[var(--text-primary)]">
+      {/* Main Content: Centered Stack (Headline -> Cards -> Intro) + Bottom-Anchored Continue CTA */}
+      <main className="flex-1 w-full max-w-[440px] sm:max-w-2xl lg:max-w-4xl mx-auto px-5 sm:px-8 pt-4 pb-6 sm:py-10 flex flex-col justify-between gap-6">
+        <div className="my-auto flex flex-col items-center gap-5 sm:gap-6 lg:gap-7 w-full">
+          {/* 1. Headline gently raised above the cards */}
+          <div className="w-full max-w-2xl lg:max-w-3xl mx-auto text-center mb-4 sm:mb-6">
+            <h1 className="font-display text-[23px] sm:text-[32px] lg:text-[2.65rem] font-extrabold leading-[1.3] lg:leading-[1.22] tracking-tight text-[var(--text-primary)] [text-wrap:balance]">
               {t(
                 'مساحة شخصية هادئة ليومك وعاداتك وتقدمك الحقيقي.',
                 'A calm personal space for your day, habits, and real progress.'
               )}
             </h1>
-            <p className="max-w-xl text-[13px] sm:text-[15px] lg:text-base text-[var(--text-secondary)] leading-[1.6]">
+          </div>
+
+          {/* 2. Middle: Interactive Feature & Stats Cards */}
+          <div className="w-full max-w-[440px] sm:max-w-[540px] lg:max-w-[620px] mx-auto">
+            <WelcomeFeatureDeck />
+          </div>
+
+          {/* 3. App Introduction gently below the cards */}
+          <div className="w-full max-w-xl lg:max-w-2xl mx-auto text-center mt-2 sm:mt-3">
+            <p className="text-[13.5px] sm:text-[15px] lg:text-base text-[var(--text-secondary)] leading-[1.65] [text-wrap:balance]">
               {t(
                 'تجمع MINDRA متابعة العادات الإيجابية والسلبية، اليوميات والامتنان، وإحصائيات التزام واقعية بعيداً عن الضجيج.',
                 'MINDRA brings together positive and negative habit tracking, daily journaling and gratitude, and honest consistency stats in one calm space.'
               )}
             </p>
-
-            {!firebaseReady && (
-              <div
-                role="alert"
-                className="rounded-2xl border border-[var(--status-warning)]/30 bg-[var(--status-warning-soft)] p-3 sm:p-4 text-xs sm:text-sm text-[var(--text-primary)]"
-              >
-                <p className="font-semibold mb-0.5">
-                  {t('إعدادات Firebase غير مكتملة بعد', 'Firebase configuration is incomplete')}
-                </p>
-                <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] leading-relaxed">
-                  {t(
-                    'أضف متغيرات البيئة التالية في ملف .env لتفعيل المصادقة وقاعدة البيانات:',
-                    'Add the following environment variables in .env to enable authentication and database sync:'
-                  )}{' '}
-                  {missingKeys.join(', ')}
-                </p>
-              </div>
-            )}
-
-            {/* Desktop CTA inline below hero copy */}
-            <div className="hidden lg:flex items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={onContinue}
-                className="touch-target inline-flex items-center justify-center gap-2.5 rounded-full mindra-gradient-bg px-7 py-3 text-[15px] font-bold hover:opacity-95 active:scale-[0.98] transition-all"
-              >
-                <span>{t('المتابعة إلى مساحتك', 'Continue to your space')}</span>
-                {isRtl ? (
-                  <ArrowLeft className="h-4 w-4" />
-                ) : (
-                  <ArrowRight className="h-4 w-4" />
-                )}
-              </button>
-            </div>
           </div>
+        </div>
 
-          {/* Interactive Stacked Motion Swipe Cards (Spring Palette) */}
-          <div className="lg:col-span-6">
-            <WelcomeFeatureDeck />
-          </div>
-
-          {/* Native iOS Full-Width Bottom Action Button (iPhone & iPad Portrait) */}
-          <div className="lg:hidden pt-1">
-            <button
-              type="button"
-              onClick={onContinue}
-              className="w-full h-12 inline-flex items-center justify-center gap-2 rounded-full mindra-gradient-bg px-6 text-[14px] font-bold hover:opacity-95 active:scale-[0.98] transition-all"
+        {/* 4. Bottom: Continue to Account CTA */}
+        <div className="w-full max-w-xl lg:max-w-2xl mx-auto text-center flex flex-col items-center gap-3 pb-safe">
+          {!firebaseReady && (
+            <div
+              role="alert"
+              className="w-full text-start rounded-2xl border border-[var(--status-warning)]/30 bg-[var(--status-warning-soft)] p-3 sm:p-4 text-xs sm:text-sm text-[var(--text-primary)]"
             >
-              <span>{t('المتابعة إلى مساحتك', 'Continue to your space')}</span>
-              {isRtl ? (
-                <ArrowLeft className="h-4 w-4" />
-              ) : (
-                <ArrowRight className="h-4 w-4" />
-              )}
-            </button>
-          </div>
+              <p className="font-semibold mb-0.5">
+                {t('إعدادات Firebase غير مكتملة بعد', 'Firebase configuration is incomplete')}
+              </p>
+              <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] leading-relaxed">
+                {t(
+                  'أضف متغيرات البيئة التالية في ملف .env لتفعيل المصادقة وقاعدة البيانات:',
+                  'Add the following environment variables in .env to enable authentication and database sync:'
+                )}{' '}
+                {missingKeys.join(', ')}
+              </p>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onContinue}
+            className="w-full sm:w-auto sm:min-w-[260px] h-12 touch-target inline-flex items-center justify-center gap-2.5 rounded-full mindra-gradient-bg px-7 text-[14px] sm:text-[15px] font-bold whitespace-nowrap shrink-0 hover:opacity-95 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-offset-2"
+          >
+            <span>{t('المتابعة إلى مساحتك', 'Continue to your space')}</span>
+            {isRtl ? (
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+            ) : (
+              <ArrowRight className="h-4 w-4 shrink-0" />
+            )}
+          </button>
         </div>
       </main>
     </div>

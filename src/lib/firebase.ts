@@ -15,6 +15,8 @@ import {
   type FirebaseStorage,
   type StorageReference,
 } from 'firebase/storage';
+import { getFunctions, type Functions } from 'firebase/functions';
+import { AccountDeletionStageError } from './accountDeletionState';
 interface FirebaseAppletConfigFile {
   apiKey?: string;
   authDomain?: string;
@@ -32,6 +34,9 @@ const configModules = import.meta.glob('../../firebase-applet-config.json', {
 }) as Record<string, FirebaseAppletConfigFile>;
 const fileConfig: FirebaseAppletConfigFile = Object.values(configModules)[0] ?? {};
 
+export const MINDRA_PROJECT_ID = 'mindra-490a6';
+export const MINDRA_FIRESTORE_DATABASE_ID = 'ai-studio-e4d41b65-50be-4a43-bb17-5d3c4f4bae01';
+
 const resolvedProjectId =
   fileConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '';
 
@@ -40,8 +45,8 @@ const rawDatabaseId =
 const normalizedDatabaseId =
   rawDatabaseId && rawDatabaseId !== 'default' && rawDatabaseId !== '(default)'
     ? rawDatabaseId
-    : resolvedProjectId === 'mindra-490a6'
-      ? 'ai-studio-e4d41b65-50be-4a43-bb17-5d3c4f4bae01'
+    : resolvedProjectId === MINDRA_PROJECT_ID
+      ? MINDRA_FIRESTORE_DATABASE_ID
       : '';
 
 const measurementId =
@@ -68,11 +73,13 @@ if (!firebaseConfig.appId) missingKeys.push('VITE_FIREBASE_APP_ID');
 export const isFirebaseConfigured = missingKeys.length === 0;
 export const firebaseMissingKeys = missingKeys;
 export const firebaseProjectId = firebaseConfig.projectId;
+export const firebaseFirestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
 
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
 let storageInstance: FirebaseStorage | null = null;
+let functionsInstance: Functions | null = null;
 let googleProviderInstance: GoogleAuthProvider | null = null;
 
 function createFirestoreInstance(app: FirebaseApp, databaseId: string): Firestore {
@@ -96,6 +103,11 @@ if (isFirebaseConfigured) {
       storageInstance = null;
     }
   }
+  try {
+    functionsInstance = getFunctions(appInstance);
+  } catch {
+    functionsInstance = null;
+  }
 
   googleProviderInstance = new GoogleAuthProvider();
   googleProviderInstance.setCustomParameters({ prompt: 'select_account' });
@@ -105,72 +117,152 @@ export const app = appInstance;
 export const auth = authInstance;
 export const db = dbInstance;
 export const storage = storageInstance;
+export const functions = functionsInstance;
 export const googleProvider = googleProviderInstance;
 
-async function deleteStoragePrefixRecursive(folderRef: StorageReference): Promise<void> {
-  let listing;
-  try {
-    listing = await listAll(folderRef);
-  } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code || '').toLowerCase()
-        : '';
-    // App uses Firestore base64 for banners; if Storage bucket/rules are unprovisioned or prefix absent, treat as empty.
-    if (
-      code.includes('object-not-found') ||
-      code.includes('bucket-not-found') ||
-      code.includes('unauthorized') ||
-      code.includes('unauthenticated') ||
-      code.includes('invalid-url')
-    ) {
-      return;
-    }
-    throw err;
+function getStorageErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    return String((error as { code?: unknown }).code || '').toLowerCase();
   }
-
-  await Promise.all(
-    listing.items.map(async (itemRef) => {
-      try {
-        await deleteObject(itemRef);
-      } catch (err) {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code?: unknown }).code || '').toLowerCase()
-            : '';
-        if (!code.includes('object-not-found')) {
-          throw err;
-        }
-      }
-    })
-  );
-
-  for (const subPrefix of listing.prefixes) {
-    await deleteStoragePrefixRecursive(subPrefix);
-  }
+  return '';
 }
 
-export async function deleteUserStorageFiles(uid: string, photoUrl?: string | null): Promise<void> {
-  if (!storageInstance || !uid) return;
-  await deleteStoragePrefixRecursive(storageRef(storageInstance, `users/${uid}`));
+export function isStorageNotFoundError(error: unknown): boolean {
+  const code = getStorageErrorCode(error);
+  return code === 'storage/object-not-found' || code.endsWith('/object-not-found');
+}
 
+function toStorageStageError(error: unknown, targetPath: string): AccountDeletionStageError {
+  if (error instanceof AccountDeletionStageError) return error;
+  const code = getStorageErrorCode(error) || 'storage/unknown';
+  if (code.includes('unauthorized') || code.includes('permission-denied')) {
+    return new AccountDeletionStageError(
+      'storage',
+      code,
+      `لا تملك صلاحية الوصول إلى ملفات التخزين أو حذفها في المسار (${targetPath}).`
+    );
+  }
+  if (code.includes('unauthenticated')) {
+    return new AccountDeletionStageError(
+      'storage',
+      code,
+      `جلسة المصادقة غير صالحة لحذف ملفات التخزين في المسار (${targetPath}). أعد تسجيل الدخول واستكمل الحذف.`
+    );
+  }
+  if (code.includes('bucket-not-found')) {
+    return new AccountDeletionStageError(
+      'storage',
+      code,
+      `حاوية Firebase Storage غير موجودة أو غير مهيأة للمسار (${targetPath}).`
+    );
+  }
+  const detail = error instanceof Error ? error.message : String(error);
+  return new AccountDeletionStageError(
+    'storage',
+    code,
+    `تعذر حذف ملفات التخزين في المسار (${targetPath}): ${detail}`
+  );
+}
+
+export interface StorageDeleteOps<TRef> {
+  createRef: (pathOrUrl: string) => TRef;
+  listAll: (folderRef: TRef) => Promise<{ items: TRef[]; prefixes: TRef[] }>;
+  deleteObject: (itemRef: TRef) => Promise<void>;
+  getPath?: (itemRef: TRef) => string;
+}
+
+async function deleteStoragePrefixRecursiveWithOps<TRef>(
+  folderRef: TRef,
+  folderPath: string,
+  ops: StorageDeleteOps<TRef>
+): Promise<number> {
+  let listing: { items: TRef[]; prefixes: TRef[] };
+  try {
+    listing = await ops.listAll(folderRef);
+  } catch (err) {
+    // Only object-not-found means the folder genuinely does not exist; unauthorized/unauthenticated MUST fail
+    if (isStorageNotFoundError(err)) {
+      return 0;
+    }
+    throw toStorageStageError(err, folderPath);
+  }
+
+  let deletedCount = 0;
+  for (const itemRef of listing.items) {
+    const itemPath = ops.getPath ? ops.getPath(itemRef) : folderPath;
+    try {
+      await ops.deleteObject(itemRef);
+      deletedCount += 1;
+    } catch (err) {
+      if (!isStorageNotFoundError(err)) {
+        throw toStorageStageError(err, itemPath);
+      }
+    }
+  }
+
+  for (const subPrefix of listing.prefixes) {
+    const subPath = ops.getPath ? ops.getPath(subPrefix) : folderPath;
+    deletedCount += await deleteStoragePrefixRecursiveWithOps(subPrefix, subPath, ops);
+  }
+
+  return deletedCount;
+}
+
+export async function deleteUserStorageWithOps<TRef>(
+  uid: string,
+  photoUrl: string | null | undefined,
+  ops: StorageDeleteOps<TRef>
+): Promise<{ deletedCount: number }> {
+  if (!uid) return { deletedCount: 0 };
+
+  let deletedCount = await deleteStoragePrefixRecursiveWithOps(
+    ops.createRef(`users/${uid}`),
+    `users/${uid}`,
+    ops
+  );
+
+  // Only delete profile photoURL if it explicitly points to THIS user's Firebase Storage folder
   if (
     photoUrl &&
     (photoUrl.includes('firebasestorage.googleapis.com') || photoUrl.startsWith('gs://')) &&
     (photoUrl.includes(`/users/${uid}`) || photoUrl.includes(`users%2F${uid}`))
   ) {
     try {
-      await deleteObject(storageRef(storageInstance, photoUrl));
+      await ops.deleteObject(ops.createRef(photoUrl));
+      deletedCount += 1;
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '').toLowerCase()
-          : '';
-      if (!code.includes('object-not-found')) {
-        throw err;
+      if (!isStorageNotFoundError(err)) {
+        throw toStorageStageError(err, photoUrl);
       }
     }
   }
+
+  return { deletedCount };
+}
+
+export async function deleteUserStorageFiles(
+  uid: string,
+  photoUrl?: string | null
+): Promise<{ deletedCount: number }> {
+  if (!uid) return { deletedCount: 0 };
+  if (!firebaseConfig.storageBucket) {
+    return { deletedCount: 0 };
+  }
+  if (!storageInstance) {
+    throw new AccountDeletionStageError(
+      'storage',
+      'storage/not-initialized',
+      'تعذر تهيئة خدمة Firebase Storage للتحقق من ملفات المستخدم وحذفها.'
+    );
+  }
+
+  const activeStorage = storageInstance;
+  return deleteUserStorageWithOps<StorageReference>(uid, photoUrl, {
+    createRef: (pathOrUrl) => storageRef(activeStorage, pathOrUrl),
+    listAll: (folderRef) => listAll(folderRef),
+    deleteObject: (itemRef) => deleteObject(itemRef),
+    getPath: (itemRef) => itemRef.fullPath || itemRef.toString(),
+  });
 }
 
 /**
@@ -182,45 +274,172 @@ export async function ensureFirestoreOnline(): Promise<void> {
   return;
 }
 
-export async function testFirestoreConnection(): Promise<'online' | 'offline' | 'unconfigured'> {
-  if (!dbInstance) return 'unconfigured';
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+export type FirestoreConnectionStatus = 'online' | 'offline' | 'unconfigured';
+
+export type FirestoreProbeErrorCategory =
+  | 'server_reachable'
+  | 'network_transient'
+  | 'firebase_internal'
+  | 'unknown';
+
+export interface FirestoreProbeClassification {
+  category: FirestoreProbeErrorCategory;
+  connectionStatus: 'online' | 'offline';
+  retryable: boolean;
+  isExpectedTransient: boolean;
+  code: string;
+  message: string;
+}
+
+export function classifyFirestoreProbeError(error: unknown): FirestoreProbeClassification {
+  const rawCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const baseCode = rawCode.includes('/') ? rawCode.split('/').pop() || '' : rawCode;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  const lowerMsg = message.toLowerCase();
+
+  // permission-denied / unauthenticated / not-found indicate the request reached Firestore's server,
+  // NOT that the current user holds valid app authorization.
+  if (
+    baseCode === 'permission-denied' ||
+    baseCode === 'unauthenticated' ||
+    baseCode === 'not-found'
+  ) {
+    return {
+      category: 'server_reachable',
+      connectionStatus: 'online',
+      retryable: false,
+      isExpectedTransient: true,
+      code: baseCode,
+      message,
+    };
+  }
+
+  // Network, offline, and transient connection handshake errors are retryable without console.error noise.
+  if (
+    baseCode === 'unavailable' ||
+    baseCode === 'deadline-exceeded' ||
+    baseCode === 'aborted' ||
+    baseCode === 'cancelled' ||
+    lowerMsg.includes('client is offline') ||
+    lowerMsg.includes('unavailable') ||
+    lowerMsg.includes('network') ||
+    lowerMsg.includes('failed to fetch') ||
+    lowerMsg.includes('internet_disconnected') ||
+    lowerMsg.includes('timeout') ||
+    lowerMsg.includes('timed out')
+  ) {
+    return {
+      category: 'network_transient',
+      connectionStatus: 'offline',
+      retryable: true,
+      isExpectedTransient: true,
+      code: baseCode || 'unavailable',
+      message,
+    };
+  }
+
+  // Firebase internal / configuration / precondition errors must fail closed and surface visibly.
+  if (
+    baseCode === 'internal' ||
+    baseCode === 'data-loss' ||
+    baseCode === 'failed-precondition' ||
+    baseCode === 'invalid-argument' ||
+    baseCode === 'resource-exhausted' ||
+    baseCode === 'unimplemented' ||
+    baseCode === 'out-of-range' ||
+    baseCode === 'already-exists'
+  ) {
+    return {
+      category: 'firebase_internal',
+      connectionStatus: 'offline',
+      retryable: false,
+      isExpectedTransient: false,
+      code: baseCode,
+      message,
+    };
+  }
+
+  // Unknown errors must NEVER be classified as 'online'.
+  return {
+    category: 'unknown',
+    connectionStatus: 'offline',
+    retryable: false,
+    isExpectedTransient: false,
+    code: baseCode || 'unknown',
+    message,
+  };
+}
+
+export interface TestFirestoreConnectionDeps {
+  isConfigured: boolean;
+  isNavigatorOnline?: () => boolean;
+  probeServer: () => Promise<void>;
+  retryDelaysMs?: number[];
+  wait?: (ms: number) => Promise<void>;
+  onErrorLog?: (message: string, detail?: unknown) => void;
+}
+
+export async function testFirestoreConnectionWithDeps(
+  deps: TestFirestoreConnectionDeps
+): Promise<FirestoreConnectionStatus> {
+  if (!deps.isConfigured) return 'unconfigured';
+  if (deps.isNavigatorOnline && deps.isNavigatorOnline() === false) {
     return 'offline';
   }
 
-  const checkOnce = async (): Promise<'online' | 'offline'> => {
+  const retryDelays = deps.retryDelaysMs ?? [900, 1800];
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const logError = deps.onErrorLog ?? ((msg: string, detail?: unknown) => console.error(msg, detail));
+
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
     try {
-      await getDocFromServer(doc(dbInstance!, 'test', 'connection'));
+      await deps.probeServer();
       return 'online';
     } catch (error) {
-      const code =
-        typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code?: unknown }).code).toLowerCase()
-          : '';
-      if (
-        code === 'permission-denied' ||
-        code === 'not-found' ||
-        code === 'unauthenticated' ||
-        code === 'failed-precondition'
-      ) {
+      const classification = classifyFirestoreProbeError(error);
+      if (classification.connectionStatus === 'online') {
         return 'online';
       }
-      const msg = error instanceof Error ? error.message.toLowerCase() : '';
-      if (msg.includes('client is offline') || code === 'unavailable' || msg.includes('unavailable')) {
+
+      if (!classification.retryable) {
+        if (!classification.isExpectedTransient) {
+          logError(
+            `فشل فحص الاتصال بـ Firestore (${classification.category}: ${classification.code}).`,
+            error
+          );
+        }
         return 'offline';
       }
-      return 'online';
+
+      const hasNextAttempt = attempt < retryDelays.length;
+      if (!hasNextAttempt) {
+        if (!classification.isExpectedTransient) {
+          logError(
+            `تعذر الاتصال بـ Firestore بعد ${retryDelays.length + 1} محاولات (${classification.category}: ${classification.code}).`,
+            error
+          );
+        }
+        return 'offline';
+      }
+
+      await wait(retryDelays[attempt]);
     }
-  };
-
-  const firstAttempt = await checkOnce();
-  if (firstAttempt === 'online') return 'online';
-
-  await new Promise((resolve) => setTimeout(resolve, 900));
-
-  const secondAttempt = await checkOnce();
-  if (secondAttempt === 'offline') {
-    console.error('يرجى التحقق من إعدادات Firebase واتصال الشبكة.');
   }
-  return secondAttempt;
+
+  return 'offline';
+}
+
+export async function testFirestoreConnection(): Promise<FirestoreConnectionStatus> {
+  return testFirestoreConnectionWithDeps({
+    isConfigured: Boolean(dbInstance),
+    isNavigatorOnline: () =>
+      typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+    probeServer: async () => {
+      await getDocFromServer(doc(dbInstance!, 'test', 'connection'));
+    },
+    retryDelaysMs: [900, 1800],
+  });
 }

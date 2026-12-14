@@ -1,0 +1,60 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedInVerifiedOwner(userId) {
+      return request.auth != null
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function hasDeletionLockTokenClaim() {
+      return ('accountDeletionPending' in request.auth.token)
+        && request.auth.token.accountDeletionPending == true;
+    }
+
+    function hasUidDeletionLock(userId) {
+      return firestore.exists(/databases/(default)/documents/accountDeletionLocks/$(('uid_' + userId)));
+    }
+
+    function hasEmailDeletionLock() {
+      return ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0
+        && firestore.exists(
+          /databases/(default)/documents/accountDeletionLocks/$(
+            ('email_' + hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower())
+          )
+        );
+    }
+
+    function hasUnresolvedDeletionLock(userId) {
+      return hasDeletionLockTokenClaim()
+        || hasUidDeletionLock(userId)
+        || hasEmailDeletionLock();
+    }
+
+    function isValidUserUpload() {
+      return request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Verified owner can read and delete inside /users/{userId} for resumable cleanup,
+    // while new uploads/updates are blocked whenever an unresolved deletion lock exists
+    // (UID lock, email lock, or Auth claim), including stale sessions on other devices.
+    match /users/{userId}/{allPaths=**} {
+      allow read: if isSignedInVerifiedOwner(userId);
+      allow create, update: if isSignedInVerifiedOwner(userId)
+        && !hasUnresolvedDeletionLock(userId)
+        && isValidUserUpload();
+      allow delete: if isSignedInVerifiedOwner(userId);
+    }
+
+    // Explicit default deny for all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

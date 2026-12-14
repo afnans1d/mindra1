@@ -445,6 +445,43 @@
         }
       },
       "required": ["userId", "title", "monthKey", "completed", "createdAt", "updatedAt"]
+    },
+    "AccountDeletionRecord": {
+      "title": "AccountDeletionRecord",
+      "description": "Server-managed central deletion operation record keyed by operationId. Clients have zero write permissions.",
+      "type": "object",
+      "properties": {
+        "operationId": { "type": "string" },
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "emailHash": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["in_progress", "failed", "auth_verified_deleted", "closed"]
+        },
+        "stages": { "type": "object" },
+        "authVerificationSource": { "type": ["string", "null"] },
+        "authVerifiedDeletedAt": { "type": ["string", "null"] },
+        "challengeTokenHash": { "type": "string" },
+        "closedAt": { "type": ["string", "null"] },
+        "closureNonce": { "type": ["string", "null"] },
+        "startedAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["operationId", "uid", "status", "stages", "startedAt", "updatedAt"]
+    },
+    "AccountDeletionLock": {
+      "title": "AccountDeletionLock",
+      "description": "Server-managed lock keyed by uid_{uid} or email_{sha256(email)} enforcing cross-device re-registration lock until closure.",
+      "type": "object",
+      "properties": {
+        "lockType": { "type": "string", "enum": ["uid", "email"] },
+        "activeOperationId": { "type": "string" },
+        "uid": { "type": "string" },
+        "emailHash": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["lockType", "activeOperationId", "uid", "emailHash", "updatedAt"]
     }
   },
   "firestore": {
@@ -479,6 +516,14 @@
     "/users/{userId}/monthlyGoals/{goalId}": {
       "schema": { "$ref": "#/entities/MonthlyGoal" },
       "description": "User-owned monthly goals scoped to YYYY-MM."
+    },
+    "/accountDeletionRecords/{operationId}": {
+      "schema": { "$ref": "#/entities/AccountDeletionRecord" },
+      "description": "Central server-owned account deletion lifecycle record (admin SDK write only)."
+    },
+    "/accountDeletionLocks/{lockKey}": {
+      "schema": { "$ref": "#/entities/AccountDeletionLock" },
+      "description": "Server-owned UID and email hash locks blocking cross-device re-registration while deletion is unresolved."
     }
   }
 }
