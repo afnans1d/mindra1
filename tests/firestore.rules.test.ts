@@ -27,6 +27,58 @@ function sha256LowerHex(value: string): string {
   return crypto.createHash('sha256').update(value.toLowerCase(), 'utf8').digest('hex');
 }
 
+async function assertPermissionDenied(promise: Promise<unknown>): Promise<void> {
+  const err = await assertFails(promise);
+  const code = String((err as { code?: string } | null | undefined)?.code ?? '').toLowerCase();
+  const msg = String(
+    (err as { message?: string } | null | undefined)?.message ?? err ?? ''
+  ).toLowerCase();
+
+  // Must actually fail due to Firestore security rules (not invalid-argument / unavailable / internal errors)
+  expect(code === 'permission-denied' || msg.includes('permission_denied') || msg.includes('false for ')).toBe(true);
+  expect(msg).toContain('false for ');
+  expect(msg).not.toContain('1000 expressions');
+  expect(msg).not.toContain('maximum of 1000');
+  expect(msg).not.toContain('unable to evaluate');
+  expect(msg).not.toContain('null value error');
+
+  // Firestore Emulator evaluates rules in a pre-I/O pass (which logs "evaluation error at L<rule>:<start> for '<op>' @ L<rule>"
+  // when deferring resource/exists/get lookups) followed by a full-context pass.
+  // Verify that any pre-I/O evaluation error ONLY occurs on the rule's own outer line (never inside helper logic),
+  // AND that the final resolved verdict for the operation is strictly `false` (no real evaluation error).
+  if (msg.includes('evaluation error')) {
+    const verdicts = msg
+      .replace(/^7 permission_denied:\s*/i, '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    expect(verdicts.length).toBeGreaterThan(0);
+    const lastVerdict = verdicts[verdicts.length - 1];
+    expect(lastVerdict).not.toContain('evaluation error');
+    expect(lastVerdict).toMatch(/^false for '(get|list|create|update|delete)' @ l\d+$/);
+
+    const lastRuleVerdict = new Map<string, string>();
+    for (const verdict of verdicts) {
+      if (verdict.includes('evaluation error')) {
+        const evalMatch = verdict.match(/^evaluation error at (l\d+):\d+ for '(get|list|create|update|delete)' @ (l\d+)$/);
+        // Must match the exact outer allow line (pre-I/O deferral), never an inner expression/helper line
+        expect(evalMatch).not.toBeNull();
+        expect(evalMatch?.[1]).toBe(evalMatch?.[3]);
+      }
+      const ruleMatch = verdict.match(/for '([a-z]+)' @ (l\d+)$/);
+      if (ruleMatch) {
+        lastRuleVerdict.set(`${ruleMatch[1]}@${ruleMatch[2]}`, verdict);
+      }
+    }
+    const resolvedAsCreate = /^false for 'create' @ l\d+$/.test(lastVerdict);
+    for (const [key, verdict] of lastRuleVerdict) {
+      if (resolvedAsCreate && key.startsWith('update@')) continue;
+      expect(verdict).not.toContain('evaluation error');
+      expect(verdict).toMatch(/^false for '(get|list|create|update|delete)' @ l\d+$/);
+    }
+  }
+}
+
 const DEFAULT_PREFS = {
   theme: 'light',
   locale: 'ar',
@@ -86,7 +138,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
 
     // Self-approve via update must fail
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(newDb, 'users', 'u_new'), {
         accountStatus: 'approved',
         licenseType: 'lifetime',
@@ -96,7 +148,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
 
     // Direct write/read to habits / notes / devices / adminReviewLogs must fail while pending
-    await assertFails(
+    await assertPermissionDenied(
       setDoc(doc(newDb, 'users', 'u_new', 'habits', 'h1'), {
         userId: 'u_new',
         title: 'قراءة',
@@ -113,8 +165,8 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(getDocs(collection(newDb, 'adminReviewLogs')));
-    await assertFails(getDocs(collection(newDb, 'users')));
+    await assertPermissionDenied(getDocs(collection(newDb, 'adminReviewLogs')));
+    await assertPermissionDenied(getDocs(collection(newDb, 'users')));
 
     // Admin approves new user cleanly
     await assertSucceeds(
@@ -206,10 +258,10 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     });
 
     // Blocked from reading old habits & blocked from self-approving via Tier 2
-    await assertFails(
+    await assertPermissionDenied(
       getDocs(query(collection(legacyDb, 'users', 'u_legacy', 'habits'), where('userId', '==', 'u_legacy')))
     );
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(legacyDb, 'users', 'u_legacy'), {
         photoURL: '',
         createdAt: Timestamp.fromMillis(1700000000000),
@@ -226,7 +278,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
 
     // Tier 2 negative: legacy user CANNOT alter existing displayName during self-backfill
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(legacySelfDb, 'users', 'u_legacy_self'), {
         displayName: 'اسم مزور',
         accountStatus: 'pending',
@@ -255,7 +307,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
 
     // Tier 1 Admin CANNOT alter existing valid displayName on legacy account
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(adminDb, 'users', 'u_legacy'), {
         displayName: 'اسم مغير',
         photoURL: '',
@@ -375,8 +427,8 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       ['u_sus', susDb],
       ['u_rev', revDb],
     ] as const) {
-      await assertFails(getDoc(doc(clientDb, 'users', uid, 'notes', 'n_saved')));
-      await assertFails(
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'notes', 'n_saved')));
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-09'), {
           userId: uid,
           dateKey: '2026-12-09',
@@ -387,9 +439,9 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'notes', 'n_saved')));
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid)));
-      await assertFails(
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'notes', 'n_saved')));
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid)));
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid), {
           accountStatus: 'approved',
           licenseStatus: 'active',
@@ -398,7 +450,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         })
       );
       // Frozen accounts cannot register, heartbeat, or delete device slots
-      await assertFails(
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'devices', 'slot_2'), {
           userId: uid,
           slotId: 'slot_2',
@@ -409,13 +461,13 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           lastSeenAt: serverTimestamp(),
         })
       );
-      await assertFails(
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1'), {
           label: 'Renamed',
           lastSeenAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
     }
 
     // Admin reactivates suspended user -> preserved cloud note is still there and readable
@@ -433,6 +485,12 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     const noteSnap = await assertSucceeds(getDoc(doc(susDb, 'users', 'u_sus', 'notes', 'n_saved')));
     expect(noteSnap.exists()).toBe(true);
     expect(noteSnap.data()?.content).toBe('يجب ألا تُحذف عند التجميد');
+
+    // Rejected and revoked accounts' preserved cloud data remains intact (never deleted on block)
+    await harness.withSecurityRulesDisabled(async (db) => {
+      expect((await getDoc(doc(db, 'users', 'u_rej', 'notes', 'n_saved'))).exists()).toBe(true);
+      expect((await getDoc(doc(db, 'users', 'u_rev', 'notes', 'n_saved'))).exists()).toBe(true);
+    });
   });
 
   it('4. Admin afnanva59@gmail.com accesses Admin Dashboard without regular license; unverified Admin email is strictly rejected; audit logs stay immutable', async () => {
@@ -476,9 +534,9 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       email: 'afnanva59@gmail.com',
       email_verified: false,
     });
-    await assertFails(getDocs(query(collection(unverifiedAdminDb, 'users'), limit(500))));
-    await assertFails(getDocs(collection(unverifiedAdminDb, 'adminReviewLogs')));
-    await assertFails(
+    await assertPermissionDenied(getDocs(query(collection(unverifiedAdminDb, 'users'), limit(500))));
+    await assertPermissionDenied(getDocs(collection(unverifiedAdminDb, 'adminReviewLogs')));
+    await assertPermissionDenied(
       updateDoc(doc(unverifiedAdminDb, 'users', 'u_target'), {
         accountStatus: 'approved',
         licenseType: 'lifetime',
@@ -489,7 +547,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(
+    await assertPermissionDenied(
       setDoc(doc(unverifiedAdminDb, 'adminReviewLogs', 'log_unverified'), {
         targetUid: 'u_target',
         targetEmail: 'target@example.com',
@@ -534,6 +592,12 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
+    await assertSucceeds(
+      updateDoc(doc(adminDb, 'users', 'u_admin'), {
+        preferences: { ...DEFAULT_PREFS, theme: 'dark' },
+        updatedAt: serverTimestamp(),
+      })
+    );
 
     const logRef = doc(adminDb, 'adminReviewLogs', 'log_test_1');
     await assertSucceeds(
@@ -553,9 +617,33 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
 
-    // Even Admin cannot modify or delete audit log
-    await assertFails(updateDoc(logRef, { note: 'tampered' }));
-    await assertFails(deleteDoc(logRef));
+    // Even Admin cannot modify or delete audit log, while single-doc get & personal tracker CRUD succeed
+    const logGetSnap = await assertSucceeds(getDoc(logRef));
+    expect(logGetSnap.exists()).toBe(true);
+    await assertPermissionDenied(updateDoc(logRef, { note: 'tampered' }));
+    await assertPermissionDenied(deleteDoc(logRef));
+
+    const adminHabitRef = doc(adminDb, 'users', 'u_admin', 'habits', 'h_admin_1');
+    await assertSucceeds(
+      setDoc(adminHabitRef, {
+        userId: 'u_admin',
+        title: 'مراجعة يومية',
+        description: '',
+        type: 'positive',
+        color: 'sage',
+        frequencyType: 'daily',
+        targetDays: [],
+        weeklyTarget: 7,
+        isMain: true,
+        archived: false,
+        sortOrder: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(getDoc(adminHabitRef));
+    await assertSucceeds(updateDoc(adminHabitRef, { archived: true, updatedAt: serverTimestamp() }));
+    await assertSucceeds(deleteDoc(adminHabitRef));
   });
 
   it('5. Unlimited devices allowed on same verified account, deviceId hijacking blocked, Admin device reset allowed, and atomic account+devices deletion works cleanly', async () => {
@@ -637,7 +725,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     expect(updatedSlotSnap.data()?.userAgentShort).toBe('Mac/Chrome Updated');
 
     // Replacing deviceId in existing device doc fails
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456'), {
         deviceId: 'dev_hijack_1234',
         lastSeenAt: serverTimestamp(),
@@ -645,7 +733,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
 
     // User self-deleting device record independently fails
-    await assertFails(deleteDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456')));
+    await assertPermissionDenied(deleteDoc(doc(ownerDb, 'users', 'u_ok', 'devices', 'dev_one_123456')));
 
     // Admin can remove/reset user device record cleanly
     await assertSucceeds(deleteDoc(doc(adminDb, 'users', 'u_ok', 'devices', 'dev_three_1234')));
@@ -712,17 +800,17 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
 
     // Unauthenticated client blocked on all collections (including when user doc does not exist)
     const anonDb = harness.unauthenticatedFirestore();
-    await assertFails(getDoc(doc(anonDb, 'users', 'u_missing')));
-    await assertFails(getDoc(doc(anonDb, 'users', 'u_missing', 'habits', 'h1')));
-    await assertFails(getDoc(doc(anonDb, 'users', 'u_b')));
-    await assertFails(getDocs(collection(anonDb, 'adminReviewLogs')));
+    await assertPermissionDenied(getDoc(doc(anonDb, 'users', 'u_missing')));
+    await assertPermissionDenied(getDoc(doc(anonDb, 'users', 'u_missing', 'habits', 'h1')));
+    await assertPermissionDenied(getDoc(doc(anonDb, 'users', 'u_b')));
+    await assertPermissionDenied(getDocs(collection(anonDb, 'adminReviewLogs')));
 
     // Signed-in user with unverified email cannot create profile or access subcollections/devices
     const unverifiedDb = harness.authenticatedFirestore('u_unverified', {
       email: 'unverified@example.com',
       email_verified: false,
     });
-    await assertFails(
+    await assertPermissionDenied(
       setDoc(doc(unverifiedDb, 'users', 'u_unverified'), {
         uid: 'u_unverified',
         displayName: 'Unverified',
@@ -740,17 +828,17 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
     // Tests userDocExists(userId) guard in hasActiveLicense when /users/u_unverified does not exist
-    await assertFails(getDoc(doc(unverifiedDb, 'users', 'u_unverified', 'habits', 'h1')));
+    await assertPermissionDenied(getDoc(doc(unverifiedDb, 'users', 'u_unverified', 'habits', 'h1')));
 
     // Approved User A CANNOT read/write/delete User B's profile, habits, notes, or devices
     const userADb = harness.authenticatedFirestore('u_a', {
       email: 'u_a@example.com',
       email_verified: true,
     });
-    await assertFails(getDoc(doc(userADb, 'users', 'u_b')));
-    await assertFails(getDoc(doc(userADb, 'users', 'u_b', 'habits', 'hb_1')));
-    await assertFails(getDoc(doc(userADb, 'users', 'u_b', 'devices', 'slot_1')));
-    await assertFails(
+    await assertPermissionDenied(getDoc(doc(userADb, 'users', 'u_b')));
+    await assertPermissionDenied(getDoc(doc(userADb, 'users', 'u_b', 'habits', 'hb_1')));
+    await assertPermissionDenied(getDoc(doc(userADb, 'users', 'u_b', 'devices', 'slot_1')));
+    await assertPermissionDenied(
       setDoc(doc(userADb, 'users', 'u_b', 'notes', 'hack_note'), {
         userId: 'u_b',
         title: 'Hack',
@@ -760,7 +848,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(deleteDoc(doc(userADb, 'users', 'u_b', 'habits', 'hb_1')));
+    await assertPermissionDenied(deleteDoc(doc(userADb, 'users', 'u_b', 'habits', 'hb_1')));
   });
 
   it('7. Licensed owner Tier 3 allowed/forbidden updates & full subcollection create/update/delete boundary enforcement', async () => {
@@ -798,19 +886,19 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
 
     // Tier 3 FORBIDDEN: altering reviewNote, maxDevices, licenseType, or invalid weekStartsOn
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(okDb, 'users', 'u_ok'), {
         reviewNote: 'Edited by owner',
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(okDb, 'users', 'u_ok'), {
         maxDevices: 5,
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(okDb, 'users', 'u_ok'), {
         preferences: { theme: 'dark', locale: 'en', weekStartsOn: 9, colorTheme: 'sky_mist' },
         updatedAt: serverTimestamp(),
@@ -843,7 +931,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
     // Changing createdAt must fail
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(habitRef, {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -851,7 +939,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
 
     // HabitEntries: non-existent habitId & wrong entryId must fail; valid entry CRUD succeeds
-    await assertFails(
+    await assertPermissionDenied(
       setDoc(doc(okDb, 'users', 'u_ok', 'habitEntries', 'h_missing_2026-12-09'), {
         userId: 'u_ok',
         habitId: 'h_missing',
@@ -861,7 +949,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(
+    await assertPermissionDenied(
       setDoc(doc(okDb, 'users', 'u_ok', 'habitEntries', 'wrong_entry_id'), {
         userId: 'u_ok',
         habitId: 'h_ok',
@@ -888,10 +976,12 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
+    await assertSucceeds(getDoc(entryRef));
+    await assertSucceeds(getDoc(habitRef));
     await assertSucceeds(deleteDoc(entryRef));
     await assertSucceeds(deleteDoc(habitRef));
 
-    // Notes CRUD
+    // Notes CRUD + getDoc
     const noteRef = doc(okDb, 'users', 'u_ok', 'notes', 'n_ok');
     await assertSucceeds(
       setDoc(noteRef, {
@@ -903,6 +993,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
+    await assertSucceeds(getDoc(noteRef));
     await assertSucceeds(
       updateDoc(noteRef, {
         title: 'عنوان محدث',
@@ -913,7 +1004,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
     await assertSucceeds(deleteDoc(noteRef));
 
-    // DailyMetrics CRUD
+    // DailyMetrics CRUD + getDoc
     const metricRef = doc(okDb, 'users', 'u_ok', 'dailyMetrics', '2026-12-09');
     await assertSucceeds(
       setDoc(metricRef, {
@@ -928,6 +1019,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
+    await assertSucceeds(getDoc(metricRef));
     await assertSucceeds(
       updateDoc(metricRef, {
         mood: 'grateful',
@@ -940,7 +1032,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
     await assertSucceeds(deleteDoc(metricRef));
 
-    // MonthlyGoals CRUD
+    // MonthlyGoals CRUD + getDoc
     const goalRef = doc(okDb, 'users', 'u_ok', 'monthlyGoals', 'goal_1');
     await assertSucceeds(
       setDoc(goalRef, {
@@ -952,6 +1044,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: serverTimestamp(),
       })
     );
+    await assertSucceeds(getDoc(goalRef));
     await assertSucceeds(
       updateDoc(goalRef, {
         completed: true,
@@ -959,6 +1052,61 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
     await assertSucceeds(deleteDoc(goalRef));
+
+    // AppState (heroBanner & calendarPlanner) positive create, getDoc, updateDoc, deleteDoc
+    const bannerRef = doc(okDb, 'users', 'u_ok', 'appState', 'heroBanner');
+    await assertSucceeds(
+      setDoc(bannerRef, {
+        userId: 'u_ok',
+        stateKey: 'heroBanner',
+        mode: 'default',
+        dataUrl: '',
+        positionX: 50,
+        positionY: 50,
+        zoom: 1,
+        clientUpdatedAt: 100,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(getDoc(bannerRef));
+    await assertSucceeds(
+      updateDoc(bannerRef, {
+        userId: 'u_ok',
+        stateKey: 'heroBanner',
+        mode: 'hidden',
+        dataUrl: '',
+        positionX: 50,
+        positionY: 50,
+        zoom: 1,
+        clientUpdatedAt: 200,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(deleteDoc(bannerRef));
+
+    const calendarRef = doc(okDb, 'users', 'u_ok', 'appState', 'calendarPlanner');
+    await assertSucceeds(
+      setDoc(calendarRef, {
+        userId: 'u_ok',
+        stateKey: 'calendarPlanner',
+        mode: 'both',
+        payloadJson: '{"mode":"both","days":{},"months":{}}',
+        clientUpdatedAt: 100,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(getDoc(calendarRef));
+    await assertSucceeds(
+      updateDoc(calendarRef, {
+        userId: 'u_ok',
+        stateKey: 'calendarPlanner',
+        mode: 'hijri',
+        payloadJson: '{"mode":"hijri","days":{},"months":{}}',
+        clientUpdatedAt: 200,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(deleteDoc(calendarRef));
   });
 
   it('8. Active licensed owner succeeds on real app getDocs queries for devices, habitEntries, notes, dailyMetrics, and monthlyGoals', async () => {
@@ -1093,7 +1241,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     expect(appStateSnap.size).toBe(2);
 
     // Invalid stateKey or oversized heroBanner rejected
-    await assertFails(
+    await assertPermissionDenied(
       setDoc(doc(okDb, 'users', 'u_list_ok', 'appState', 'otherKey'), {
         userId: 'u_list_ok',
         stateKey: 'otherKey',
@@ -1150,36 +1298,36 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     // Owner and Admin can get single record by ID; unrelated user cannot; listing/creating/updating/deleting forbidden for ALL clients
     await assertSucceeds(getDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1')));
     await assertSucceeds(getDoc(doc(adminDb, 'accountDeletionRecords', 'del_u_orig_1')));
-    await assertFails(getDoc(doc(otherDb, 'accountDeletionRecords', 'del_u_orig_1')));
-    await assertFails(getDocs(collection(origDb, 'accountDeletionRecords')));
-    await assertFails(
+    await assertPermissionDenied(getDoc(doc(otherDb, 'accountDeletionRecords', 'del_u_orig_1')));
+    await assertPermissionDenied(getDocs(collection(origDb, 'accountDeletionRecords')));
+    await assertPermissionDenied(
       setDoc(doc(origDb, 'accountDeletionRecords', 'forged_op'), {
         operationId: 'forged_op',
         uid: 'u_orig',
         status: 'closed',
       })
     );
-    await assertFails(
+    await assertPermissionDenied(
       updateDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1'), {
         status: 'closed',
       })
     );
-    await assertFails(deleteDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1')));
+    await assertPermissionDenied(deleteDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1')));
 
     // Locks and pre-auth rate-limit buckets are completely unreadable & unwritable by clients
-    await assertFails(getDoc(doc(origDb, 'accountDeletionLocks', `email_${emailHash}`)));
-    await assertFails(getDocs(collection(origDb, 'accountDeletionLocks')));
-    await assertFails(deleteDoc(doc(origDb, 'accountDeletionLocks', `email_${emailHash}`)));
-    await assertFails(
+    await assertPermissionDenied(getDoc(doc(origDb, 'accountDeletionLocks', `email_${emailHash}`)));
+    await assertPermissionDenied(getDocs(collection(origDb, 'accountDeletionLocks')));
+    await assertPermissionDenied(deleteDoc(doc(origDb, 'accountDeletionLocks', `email_${emailHash}`)));
+    await assertPermissionDenied(
       setDoc(doc(otherDb, 'accountDeletionLocks', 'uid_u_other'), { activeOperationId: 'x' })
     );
-    await assertFails(getDoc(doc(otherDb, 'preAuthRateLimits', 'caller_test')));
-    await assertFails(
+    await assertPermissionDenied(getDoc(doc(otherDb, 'preAuthRateLimits', 'caller_test')));
+    await assertPermissionDenied(
       setDoc(doc(otherDb, 'preAuthRateLimits', 'caller_test'), { hits: [] })
     );
 
     // Brand-new UID signing in with the locked email (Device B Google) CANNOT create /users profile
-    await assertFails(
+    await assertPermissionDenied(
       setDoc(doc(deviceBGoogleDb, 'users', 'u_device_b_new'), {
         uid: 'u_device_b_new',
         displayName: 'Device B User',
@@ -1334,21 +1482,21 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       ['u_claim_only', claimLockedDb],
     ] as const) {
       // 1) /users/{uid}: get, update, delete ALL blocked
-      await assertFails(getDoc(doc(clientDb, 'users', uid)));
-      await assertFails(
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid)));
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid), {
           displayName: 'Tampered Mid-Deletion',
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid)));
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid)));
 
       // 2) /devices: get, list (getDocs), create, update, delete ALL blocked
-      await assertFails(getDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
-      await assertFails(
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
+      await assertPermissionDenied(
         getDocs(query(collection(clientDb, 'users', uid, 'devices'), where('userId', '==', uid)))
       );
-      await assertFails(
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'devices', 'slot_device_b'), {
           userId: uid,
           slotId: 'slot_device_b',
@@ -1359,20 +1507,20 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           lastSeenAt: serverTimestamp(),
         })
       );
-      await assertFails(
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1'), {
           label: 'Updated While Locked',
           lastSeenAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
 
-      // 3) /appState: get, list, create/update, delete ALL blocked
-      await assertFails(getDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner')));
-      await assertFails(
+      // 3) /appState: get, list, create, update, delete ALL blocked
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner')));
+      await assertPermissionDenied(
         getDocs(query(collection(clientDb, 'users', uid, 'appState'), where('userId', '==', uid)))
       );
-      await assertFails(
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'appState', 'calendarPlanner'), {
           userId: uid,
           stateKey: 'calendarPlanner',
@@ -1382,14 +1530,27 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner')));
+      await assertPermissionDenied(
+        updateDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner'), {
+          userId: uid,
+          stateKey: 'heroBanner',
+          mode: 'hidden',
+          dataUrl: '',
+          positionX: 50,
+          positionY: 50,
+          zoom: 1,
+          clientUpdatedAt: 100,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner')));
 
       // 4) /habits: get, list, create, update, delete ALL blocked
-      await assertFails(getDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock')));
-      await assertFails(
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock')));
+      await assertPermissionDenied(
         getDocs(query(collection(clientDb, 'users', uid, 'habits'), where('userId', '==', uid)))
       );
-      await assertFails(
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'habits', 'h_new'), {
           userId: uid,
           title: 'New Habit',
@@ -1406,22 +1567,22 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock'), {
           archived: true,
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock')));
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock')));
 
       // 5) /habitEntries: get, list, create, update, delete ALL blocked
-      await assertFails(getDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10')));
-      await assertFails(
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10')));
+      await assertPermissionDenied(
         getDocs(
           query(collection(clientDb, 'users', uid, 'habitEntries'), where('userId', '==', uid))
         )
       );
-      await assertFails(
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-11'), {
           userId: uid,
           habitId: 'h_lock',
@@ -1431,22 +1592,22 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10'), {
           status: 'skipped',
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(
+      await assertPermissionDenied(
         deleteDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10'))
       );
 
       // 6) /notes: get, list, create, update, delete ALL blocked
-      await assertFails(getDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock')));
-      await assertFails(
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock')));
+      await assertPermissionDenied(
         getDocs(query(collection(clientDb, 'users', uid, 'notes'), where('userId', '==', uid)))
       );
-      await assertFails(
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'notes', 'n_new'), {
           userId: uid,
           title: 'New',
@@ -1456,7 +1617,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock'), {
           title: 'Updated',
           content: 'Blocked',
@@ -1464,16 +1625,16 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock')));
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock')));
 
       // 7) /dailyMetrics: get, list, create, update, delete ALL blocked
-      await assertFails(getDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10')));
-      await assertFails(
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10')));
+      await assertPermissionDenied(
         getDocs(
           query(collection(clientDb, 'users', uid, 'dailyMetrics'), where('userId', '==', uid))
         )
       );
-      await assertFails(
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-11'), {
           userId: uid,
           dateKey: '2026-12-11',
@@ -1484,7 +1645,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10'), {
           mood: 'grateful',
           gratitudeItems: [],
@@ -1492,16 +1653,16 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10')));
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10')));
 
       // 8) /monthlyGoals: get, list, create, update, delete ALL blocked
-      await assertFails(getDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock')));
-      await assertFails(
+      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock')));
+      await assertPermissionDenied(
         getDocs(
           query(collection(clientDb, 'users', uid, 'monthlyGoals'), where('userId', '==', uid))
         )
       );
-      await assertFails(
+      await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_new'), {
           userId: uid,
           title: 'Goal New',
@@ -1511,20 +1672,27 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(
+      await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock'), {
           completed: true,
           updatedAt: serverTimestamp(),
         })
       );
-      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock')));
+      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock')));
     }
 
-    // Even AFTER server Admin SDK deletes /users/u_deleting while lock remains active, client STILL cannot delete devices
+    // Even AFTER server Admin SDK deletes /users/u_deleting while lock remains active, client STILL cannot access/delete remaining subcollections or devices
     await harness.withSecurityRulesDisabled(async (db) => {
       await deleteDoc(doc(db, 'users', 'u_deleting'));
     });
-    await assertFails(deleteDoc(doc(uidLockedDb, 'users', 'u_deleting', 'devices', 'slot_1')));
+    await assertPermissionDenied(getDoc(doc(uidLockedDb, 'users', 'u_deleting', 'devices', 'slot_1')));
+    await assertPermissionDenied(
+      getDocs(query(collection(uidLockedDb, 'users', 'u_deleting', 'devices'), where('userId', '==', 'u_deleting')))
+    );
+    await assertPermissionDenied(deleteDoc(doc(uidLockedDb, 'users', 'u_deleting', 'devices', 'slot_1')));
+    await assertPermissionDenied(getDoc(doc(uidLockedDb, 'users', 'u_deleting', 'notes', 'n_lock')));
+    await assertPermissionDenied(deleteDoc(doc(uidLockedDb, 'users', 'u_deleting', 'habits', 'h_lock')));
+    await assertPermissionDenied(getDoc(doc(uidLockedDb, 'users', 'u_deleting', 'appState', 'heroBanner')));
   });
 
   it('11. Deletion locks isolate other users & immutable adminReviewLogs cleanly, enforce Admin self-lock, and restore normal access when cleared', async () => {
@@ -1628,10 +1796,10 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         updatedAt: '2026-12-14T00:00:00.000Z',
       });
     });
-    await assertFails(getDoc(doc(adminDb, 'users', 'u_admin')));
-    await assertFails(getDoc(doc(adminDb, 'users', 'u_admin', 'notes', 'n_admin')));
-    await assertFails(getDocs(query(collection(adminDb, 'users'), limit(100))));
-    await assertFails(getDocs(collection(adminDb, 'adminReviewLogs')));
+    await assertPermissionDenied(getDoc(doc(adminDb, 'users', 'u_admin')));
+    await assertPermissionDenied(getDoc(doc(adminDb, 'users', 'u_admin', 'notes', 'n_admin')));
+    await assertPermissionDenied(getDocs(query(collection(adminDb, 'users'), limit(100))));
+    await assertPermissionDenied(getDocs(collection(adminDb, 'adminReviewLogs')));
 
     // Removing the lock cleanly restores access
     await harness.withSecurityRulesDisabled(async (db) => {

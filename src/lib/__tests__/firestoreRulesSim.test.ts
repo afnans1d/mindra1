@@ -273,6 +273,7 @@ function evalUserUpdate(
   if (
     !isValidId(userId) ||
     !auth ||
+    auth.email_verified !== true ||
     hasUnresolvedDeletionLock(db, auth, userId) ||
     (auth.uid !== userId && hasUnresolvedDeletionLock(db, auth, auth.uid)) ||
     !isValidUserProfile(incoming, userId) ||
@@ -534,7 +535,7 @@ describe('Firestore config & rules static contract', () => {
     expect(rules).toContain("'email_verified' in request.auth.token");
     expect(rules).toContain('userDocExists(userId)');
     expect(rules).toContain('hasActiveLicenseFields(get(/databases/$(database)/documents/users/$(userId)).data)');
-    expect(rules).toContain('canAdminOrLegacyBackfillUser(userId, ex, inc)');
+    expect(rules).toContain('canAdminOrLegacyBackfillUser(userId, ex, inc, adminEmail)');
     expect(rules).toContain('hasDeletionLockTokenClaim()');
     expect(rules).toContain('hasUnresolvedDeletionLock(userId)');
     expect(rules).toContain('match /accountDeletionRecords/{operationId}');

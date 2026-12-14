@@ -10,6 +10,12 @@ function sha256LowerHex(value: string): string {
   return crypto.createHash('sha256').update(value.trim().toLowerCase(), 'utf8').digest('hex');
 }
 
+async function assertStorageDenied(promise: Promise<unknown>): Promise<void> {
+  const err = await assertFails(promise);
+  const code = String((err as { code?: string } | null | undefined)?.code ?? '').toLowerCase();
+  expect(code).toBe('storage/unauthorized');
+}
+
 let harness: NamedEmulatorHarness;
 
 beforeAll(async () => {
@@ -290,9 +296,29 @@ describe('Official Firebase Emulator Storage Rules Tests', () => {
       )
     );
 
-    // Custom claim accountDeletionPending: true ALSO blocks upload directly
-    await assertFails(
+    // Claim-only accountDeletionPending: true ALSO blocks upload directly
+    await assertStorageDenied(
       uploadBytes(ref(claimLockedStorage, 'users/u_claim_only/claim_blocked.png'), pngBytes, {
+        contentType: 'image/png',
+      })
+    );
+
+    // UID-lock-only (without email lock or claim) ALSO blocks upload directly
+    const uidOnlyStorage = harness.authenticatedStorage('u_uid_only_storage', {
+      email: 'uidonlystorage@example.com',
+      email_verified: true,
+    });
+    await harness.withDefaultFirestoreRulesDisabled(async (defaultDb) => {
+      await setDoc(doc(defaultDb, 'accountDeletionLocks', 'uid_u_uid_only_storage'), {
+        lockType: 'uid',
+        activeOperationId: 'del_uid_only_storage_op',
+        uid: 'u_uid_only_storage',
+        emailHash: sha256LowerHex('uidonlystorage@example.com'),
+        updatedAt: new Date().toISOString(),
+      });
+    });
+    await assertStorageDenied(
+      uploadBytes(ref(uidOnlyStorage, 'users/u_uid_only_storage/uid_blocked.png'), pngBytes, {
         contentType: 'image/png',
       })
     );

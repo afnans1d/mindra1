@@ -17,12 +17,14 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
-    function isAdmin() {
-      return isSignedIn()
-        && hasVerifiedEmail()
-        && ('email' in request.auth.token)
+    function isAdminEmail() {
+      return ('email' in request.auth.token)
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'afnanva59@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && hasVerifiedEmail() && isAdminEmail();
     }
 
     function isValidId(id) {
@@ -72,19 +74,12 @@ service cloud.firestore {
         && hasActiveLicenseFields(get(/databases/$(database)/documents/users/$(userId)).data);
     }
 
-    function hasAppAccess(userId) {
-      return isVerifiedOwner(userId)
-        && !hasUnresolvedDeletionLock(userId)
-        && (isAdmin() || hasActiveLicense(userId));
-    }
-
     function habitExists(userId, habitId) {
       return exists(/databases/$(database)/documents/users/$(userId)/habits/$(habitId));
     }
 
     function hasDeletionLockTokenClaim() {
-      return isSignedIn()
-        && ('accountDeletionPending' in request.auth.token)
+      return ('accountDeletionPending' in request.auth.token)
         && request.auth.token.accountDeletionPending == true;
     }
 
@@ -93,8 +88,7 @@ service cloud.firestore {
     }
 
     function hasEmailDeletionLock() {
-      return isSignedIn()
-        && ('email' in request.auth.token)
+      return ('email' in request.auth.token)
         && request.auth.token.email is string
         && request.auth.token.email.size() > 0
         && exists(
@@ -106,8 +100,14 @@ service cloud.firestore {
 
     function hasUnresolvedDeletionLock(userId) {
       return hasDeletionLockTokenClaim()
-        || hasUidDeletionLock(userId)
-        || hasEmailDeletionLock();
+        || hasEmailDeletionLock()
+        || hasUidDeletionLock(userId);
+    }
+
+    function hasAppAccess(userId) {
+      return isVerifiedOwner(userId)
+        && !hasUnresolvedDeletionLock(userId)
+        && (isAdminEmail() || hasActiveLicense(userId));
     }
 
     // --- Validation Blueprints ---
@@ -118,7 +118,7 @@ service cloud.firestore {
         && prefs.theme in ['light', 'dark']
         && prefs.locale in ['ar', 'en']
         && prefs.weekStartsOn is int
-        && prefs.weekStartsOn in [0, 1, 2, 3, 4, 5, 6]
+        && prefs.weekStartsOn >= 0 && prefs.weekStartsOn <= 6
         && (!('colorTheme' in prefs) || prefs.colorTheme in ['sky_mist', 'dawn_rose', 'twilight_lavender', 'sunset_amber', 'meadow_dew', 'sunlit_citrus', 'velvet_nectar']);
     }
 
@@ -161,17 +161,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Tier 1 & Tier 2 helper: shared non-destructive legacy-field preservation & allowed-keys guard
-    // Equivalent to calling the preservation check separately per tier, while halving AST expression size.
-    function canAdminOrLegacyBackfillUser(userId, ex, inc) {
+    // Tier 1 & Tier 2 helper (assumes isSignedIn() && hasVerifiedEmail() already verified by canUpdateUser)
+    function canAdminOrLegacyBackfillUser(userId, ex, inc, adminEmail) {
       return (
         (
-          isAdmin()
+          adminEmail
           && (!('reviewedAt' in inc) || inc.reviewedAt == null || inc.reviewedAt == request.time)
-          && (inc.reviewedBy == '' || inc.reviewedBy.lower() == request.auth.token.email.lower())
+          && (inc.reviewedBy == '' || inc.reviewedBy.lower() == 'afnanva59@gmail.com')
         )
         || (
-          isVerifiedOwner(userId)
+          request.auth.uid == userId
           && !('accountStatus' in ex)
           && inc.accountStatus == 'pending'
           && inc.licenseType == 'none'
@@ -182,11 +181,10 @@ service cloud.firestore {
           && inc.reviewNote == ''
         )
       )
-      && (!('displayName' in ex) || !(ex.displayName is string) || inc.displayName == ex.displayName)
-      && (!('email' in ex) || !(ex.email is string) || inc.email == ex.email)
-      && (!('photoURL' in ex) || !(ex.photoURL is string) || inc.photoURL == ex.photoURL)
-      // inc.preferences is already guaranteed valid by isValidUserProfile(inc, userId), so checking it again is redundant
-      && (!('preferences' in ex) || !isValidPreferences(ex.preferences) || inc.preferences == ex.preferences)
+      && (!('displayName' in ex) || inc.displayName == ex.displayName || !(ex.displayName is string))
+      && (!('email' in ex) || inc.email == ex.email || !(ex.email is string))
+      && (!('photoURL' in ex) || inc.photoURL == ex.photoURL || !(ex.photoURL is string))
+      && (!('preferences' in ex) || inc.preferences == ex.preferences || !isValidPreferences(ex.preferences))
       && inc.diff(ex).affectedKeys().hasOnly([
         'uid', 'displayName', 'email', 'photoURL', 'preferences', 'createdAt',
         'accountStatus', 'licenseType', 'licenseStatus', 'maxDevices',
@@ -194,36 +192,15 @@ service cloud.firestore {
       ]);
     }
 
-    // Tier 3 helper: licensed owner (or verified primary owner) updating only profile/preferences
-    function canLicensedOwnerUpdateUser(userId, ex, inc) {
+    // Tier 3 helper (assumes isSignedIn() && hasVerifiedEmail() already verified by canUpdateUser)
+    // Checking affectedKeys() guarantees all immutable license/review fields remain identical to ex.
+    function canLicensedOwnerUpdateUser(userId, ex, inc, adminEmail) {
       let changed = inc.diff(ex).affectedKeys();
-      return isVerifiedOwner(userId)
+      return request.auth.uid == userId
         && ('accountStatus' in ex)
-        && ('licenseType' in ex)
-        && ('licenseStatus' in ex)
         && ('reviewedBy' in ex)
         && ('reviewNote' in ex)
-        && (
-          isAdmin()
-          || (
-            ex.accountStatus == 'approved'
-            && ex.licenseStatus == 'active'
-            && ex.licenseType == 'lifetime'
-          )
-        )
-        && inc.accountStatus == ex.accountStatus
-        && inc.licenseType == ex.licenseType
-        && inc.licenseStatus == ex.licenseStatus
-        && (
-          (!('maxDevices' in ex) && !('maxDevices' in inc))
-          || (('maxDevices' in ex) && ('maxDevices' in inc) && inc.maxDevices == ex.maxDevices)
-        )
-        && inc.reviewedBy == ex.reviewedBy
-        && inc.reviewNote == ex.reviewNote
-        && (
-          (!('reviewedAt' in ex) && (!('reviewedAt' in inc) || inc.reviewedAt == null))
-          || (('reviewedAt' in ex) && ('reviewedAt' in inc) && inc.reviewedAt == ex.reviewedAt)
-        )
+        && (adminEmail || hasActiveLicenseFields(ex))
         && (
           changed.hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
           || changed.hasOnly(['preferences', 'updatedAt'])
@@ -231,21 +208,28 @@ service cloud.firestore {
         );
     }
 
-    function canUpdateUser(userId) {
+    function canUpdateUserAuthorized(userId) {
       let inc = request.resource.data;
       let ex = resource.data;
+      let adminEmail = isAdminEmail();
+      return (adminEmail || request.auth.uid == userId)
+        && (request.auth.uid == userId || !hasUidDeletionLock(request.auth.uid))
+        && inc.updatedAt == request.time
+        && (!('uid' in ex) || ex.uid == inc.uid || !(ex.uid is string) || ex.uid != userId)
+        && (!('createdAt' in ex) || inc.createdAt == ex.createdAt || !(ex.createdAt is timestamp))
+        && (
+          ((adminEmail || !('accountStatus' in ex)) && canAdminOrLegacyBackfillUser(userId, ex, inc, adminEmail))
+          || canLicensedOwnerUpdateUser(userId, ex, inc, adminEmail)
+        )
+        && isValidUserProfile(inc, userId);
+    }
+
+    function canUpdateUser(userId) {
       return isValidId(userId)
         && isSignedIn()
+        && hasVerifiedEmail()
         && !hasUnresolvedDeletionLock(userId)
-        && (isOwner(userId) || !hasUnresolvedDeletionLock(request.auth.uid))
-        && isValidUserProfile(inc, userId)
-        && (!('uid' in ex) || !(ex.uid is string) || ex.uid != userId || inc.uid == ex.uid)
-        && (!('createdAt' in ex) || !(ex.createdAt is timestamp) || inc.createdAt == ex.createdAt)
-        && inc.updatedAt == request.time
-        && (
-          canAdminOrLegacyBackfillUser(userId, ex, inc)
-          || canLicensedOwnerUpdateUser(userId, ex, inc)
-        );
+        && canUpdateUserAuthorized(userId);
     }
 
     function isValidDeviceSlot(data, userId, slotId) {
@@ -292,7 +276,7 @@ service cloud.firestore {
         && data.note is string && data.note.size() <= 400
         && data.actorUid == request.auth.uid
         && data.actorEmail is string && data.actorEmail.size() <= 254
-        && data.actorEmail.lower() == request.auth.token.email.lower()
+        && data.actorEmail.lower() == 'afnanva59@gmail.com'
         && data.createdAt is timestamp;
     }
 
@@ -322,6 +306,25 @@ service cloud.firestore {
         && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function canUpdateHabit(userId, habitId) {
+      let inc = incoming();
+      let ex = existing();
+      let changed = inc.diff(ex).affectedKeys();
+      return isValidId(userId) && isValidId(habitId)
+        && hasAppAccess(userId)
+        && inc.updatedAt == request.time
+        && inc.userId == ex.userId
+        && inc.createdAt == ex.createdAt
+        && (
+          changed.hasOnly(['archived', 'updatedAt'])
+          || changed.hasOnly(['isMain', 'updatedAt'])
+          || changed.hasOnly(['sortOrder', 'updatedAt'])
+          || changed.hasOnly(['color', 'updatedAt'])
+          || changed.hasOnly(['title', 'description', 'type', 'color', 'frequencyType', 'targetDays', 'weeklyTarget', 'isMain', 'updatedAt'])
+        )
+        && isValidHabit(inc, userId);
     }
 
     function isValidHabitEntry(data, userId, entryId) {
@@ -377,6 +380,24 @@ service cloud.firestore {
         && data.completed is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function canUpdateMonthlyGoal(userId, goalId) {
+      let inc = incoming();
+      let ex = existing();
+      let changed = inc.diff(ex).affectedKeys();
+      return isValidId(userId) && isValidId(goalId)
+        && hasAppAccess(userId)
+        && inc.userId == ex.userId
+        && inc.monthKey == ex.monthKey
+        && inc.createdAt == ex.createdAt
+        && inc.updatedAt == request.time
+        && (
+          changed.hasOnly(['completed', 'updatedAt'])
+          || changed.hasOnly(['title', 'updatedAt'])
+          || changed.hasOnly(['title', 'completed', 'updatedAt'])
+        )
+        && isValidMonthlyGoal(inc, userId);
     }
 
     function isValidHeroBannerState(data, userId) {
@@ -451,12 +472,18 @@ service cloud.firestore {
       // Registered Devices (unlimited devices per verified email on the same account)
       match /devices/{slotId} {
         allow get: if isValidId(userId) && isValidId(slotId)
+          && isSignedIn() && hasVerifiedEmail()
+          && !hasUnresolvedDeletionLock(userId)
           && (
-            (isVerifiedOwner(userId) && !hasUnresolvedDeletionLock(userId))
-            || (isAdmin() && userId != request.auth.uid && !hasUnresolvedDeletionLock(request.auth.uid))
+            request.auth.uid == userId
+            || (isAdminEmail() && !hasUidDeletionLock(request.auth.uid))
           );
-        allow list: if (isVerifiedOwner(userId) && !hasUnresolvedDeletionLock(userId) && existing().userId == request.auth.uid)
-          || (isAdmin() && userId != request.auth.uid && !hasUnresolvedDeletionLock(request.auth.uid));
+        allow list: if isSignedIn() && hasVerifiedEmail()
+          && !hasUnresolvedDeletionLock(userId)
+          && (
+            (request.auth.uid == userId && existing().userId == request.auth.uid)
+            || (isAdminEmail() && userId != request.auth.uid && !hasUidDeletionLock(request.auth.uid))
+          );
 
         allow create: if isValidId(userId) && isValidId(slotId)
           && hasAppAccess(userId)
@@ -468,21 +495,29 @@ service cloud.firestore {
         allow update: if resource != null
           && isValidId(userId) && isValidId(slotId)
           && hasAppAccess(userId)
-          && isValidDeviceSlot(incoming(), userId, slotId)
           && incoming().userId == existing().userId
           && incoming().slotId == existing().slotId
           && incoming().deviceId == existing().deviceId
           && incoming().createdAt == existing().createdAt
           && incoming().lastSeenAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'userAgentShort', 'lastSeenAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'userAgentShort', 'lastSeenAt'])
+          && isValidDeviceSlot(incoming(), userId, slotId);
 
         allow delete: if isValidId(userId) && isValidId(slotId)
-          && isSignedIn()
+          && isSignedIn() && hasVerifiedEmail()
           && !hasUnresolvedDeletionLock(userId)
           && (
-            (isAdmin() && !hasUnresolvedDeletionLock(request.auth.uid))
-            || (hasAppAccess(userId) && !existsAfter(/databases/$(database)/documents/users/$(userId)))
-            || (isVerifiedOwner(userId) && !userDocExists(userId))
+            (isAdminEmail() && (request.auth.uid == userId || !hasUidDeletionLock(request.auth.uid)))
+            || (
+              request.auth.uid == userId
+              && (
+                !userDocExists(userId)
+                || (
+                  (isAdminEmail() || hasActiveLicenseFields(get(/databases/$(database)/documents/users/$(userId)).data))
+                  && !existsAfter(/databases/$(database)/documents/users/$(userId))
+                )
+              )
+            )
           );
       }
 
@@ -526,20 +561,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if resource != null
-          && isValidId(userId) && isValidId(habitId)
-          && hasAppAccess(userId)
-          && isValidHabit(incoming(), userId)
-          && incoming().userId == existing().userId
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'type', 'color', 'frequencyType', 'targetDays', 'weeklyTarget', 'isMain', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['isMain', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['color', 'updatedAt'])
-          );
+        allow update: if resource != null && canUpdateHabit(userId, habitId);
 
         allow delete: if isValidId(userId) && isValidId(habitId) && hasAppAccess(userId);
       }
@@ -558,13 +580,13 @@ service cloud.firestore {
 
         allow update: if resource != null && isValidId(userId) && isValidId(entryId)
           && hasAppAccess(userId)
-          && isValidHabitEntry(incoming(), userId, entryId)
           && incoming().userId == existing().userId
           && incoming().habitId == existing().habitId
           && incoming().dateKey == existing().dateKey
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && isValidHabitEntry(incoming(), userId, entryId);
 
         allow delete: if isValidId(userId) && isValidId(entryId) && hasAppAccess(userId);
       }
@@ -583,11 +605,11 @@ service cloud.firestore {
         allow update: if resource != null
           && isValidId(userId) && isValidId(noteId)
           && hasAppAccess(userId)
-          && isValidNote(incoming(), userId)
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'dateKey', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'dateKey', 'updatedAt'])
+          && isValidNote(incoming(), userId);
 
         allow delete: if isValidId(userId) && isValidId(noteId) && hasAppAccess(userId);
       }
@@ -606,12 +628,12 @@ service cloud.firestore {
         allow update: if resource != null
           && isValidId(userId) && isDateKey(dateKey)
           && hasAppAccess(userId)
-          && isValidDailyMetric(incoming(), userId, dateKey)
           && incoming().userId == existing().userId
           && incoming().dateKey == existing().dateKey
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'energyLevel', 'stressLevel', 'gratitudeItems', 'moments', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'energyLevel', 'stressLevel', 'gratitudeItems', 'moments', 'updatedAt'])
+          && isValidDailyMetric(incoming(), userId, dateKey);
 
         allow delete: if isValidId(userId) && isDateKey(dateKey) && hasAppAccess(userId);
       }
@@ -627,19 +649,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if resource != null
-          && isValidId(userId) && isValidId(goalId)
-          && hasAppAccess(userId)
-          && isValidMonthlyGoal(incoming(), userId)
-          && incoming().userId == existing().userId
-          && incoming().monthKey == existing().monthKey
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'completed', 'updatedAt'])
-          );
+        allow update: if resource != null && canUpdateMonthlyGoal(userId, goalId);
 
         allow delete: if isValidId(userId) && isValidId(goalId) && hasAppAccess(userId);
       }

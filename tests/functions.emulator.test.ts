@@ -442,7 +442,18 @@ describe('Real Firebase Admin SDK & Cloud Functions Emulator Integration Tests',
     expect('status' in lockRes).toBe(false);
     expect('updatedAt' in lockRes).toBe(false);
 
-    // Another Auth UID created via Google Sign-In on Device B is blocked & duplicate Auth user deleted by Admin SDK
+    // Delete original UID in Auth -> verifyAccountDeletionAuthStatus MUST transition stages.auth failed -> succeeded using started.recoveryToken!
+    await adminAuth.deleteUser('u_google_orig');
+    const verifiedOriginalRes = await service.verifyAccountDeletionAuthStatus(null, {
+      operationId: started.record.operationId,
+      recoveryToken: started.recoveryToken,
+    });
+    expect(verifiedOriginalRes.verifiedDeleted).toBe(true);
+    expect(verifiedOriginalRes.record.stages.auth).toBe('succeeded');
+    expect(verifiedOriginalRes.record.authVerificationSource).toBe('admin_sdk');
+
+    // Before finalize closes the record, if Device B signs in via Google and receives a new UID for the locked email,
+    // inspectAuthenticatedAccountDeletionStatus MUST block it, delete the duplicate Auth UID, and keep locks intact.
     await adminAuth.createUser({
       uid: 'u_google_dup_b',
       email: 'googlelock@example.com',
@@ -460,19 +471,19 @@ describe('Real Firebase Admin SDK & Cloud Functions Emulator Integration Tests',
       code: 'auth/user-not-found',
     });
 
-    // Now delete original UID in Auth Emulator -> Admin SDK confirms deletion and closure succeeds cleanly
-    await adminAuth.deleteUser('u_google_orig');
-    const verifiedRes = await service.verifyAccountDeletionAuthStatus(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    expect(verifiedRes.verifiedDeleted).toBe(true);
-    expect(verifiedRes.record.stages.auth).toBe('succeeded');
-    expect(verifiedRes.record.authVerificationSource).toBe('admin_sdk');
+    // Locks stay unresolved after duplicate cleanup; superseded token is rejected, while rotated recoveryToken closes cleanly
+    expect((await adminDb.doc('accountDeletionLocks/uid_u_google_orig').get()).exists).toBe(true);
+    expect(inspectDup.recoveryToken).toBeTruthy();
+    await expect(
+      service.finalizeAndCloseAccountDeletion(null, {
+        operationId: started.record.operationId,
+        recoveryToken: started.recoveryToken,
+      })
+    ).rejects.toMatchObject({ code: 'permission-denied' });
 
     const closed = await service.finalizeAndCloseAccountDeletion(null, {
       operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
+      recoveryToken: inspectDup.recoveryToken!,
     });
     expect(closed.closed).toBe(true);
     expect(closed.record.status).toBe('closed');
@@ -488,6 +499,25 @@ describe('Real Firebase Admin SDK & Cloud Functions Emulator Integration Tests',
       callerRateLimitKey: 'caller_device_b',
     });
     expect(afterClose).toEqual({ blocked: false });
+
+    // Also verify same-UID resume path (`resume_existing_uid`) while original Auth user still exists
+    await seedApprovedUser('u_same_resume', 'sameresume@example.com', true);
+    const sameStarted = await service.startAccountDeletion({
+      uid: 'u_same_resume',
+      email: 'sameresume@example.com',
+      emailVerified: true,
+      authTimeSec: Math.floor(Date.now() / 1000),
+    });
+    const resumed = await service.inspectAuthenticatedAccountDeletionStatus({
+      uid: 'u_same_resume',
+      email: 'sameresume@example.com',
+      emailVerified: true,
+    });
+    expect(resumed.hasUnresolvedDeletion).toBe(true);
+    expect(resumed.action).toBe('resume_existing_uid');
+    expect(resumed.recoveryToken).toBeTruthy();
+    expect(resumed.recoveryToken).not.toBe(sameStarted.recoveryToken);
+    expect(resumed.record?.stages.auth).toBe('pending');
   });
 
   it('6. Persists pre-auth rate limiting in Firestore to block rapid email-guessing enumeration attempts', async () => {

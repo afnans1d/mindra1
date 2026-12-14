@@ -3451,4 +3451,81 @@ describe('Central server deletion records, cross-device locks & Admin SDK verifi
     expect(h.storageDeletedUids).toContain('u_lock_pipe');
     expect(h.locks.size).toBe(0);
   });
+
+  it('33. Keeps every firestore.rules allow condition well below the 1000-expression limit without duplicating deletion-lock or admin checks', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const rulesRaw = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
+    const rules = rulesRaw.replace(/\/\/.*/g, '');
+
+    // Parse all helper functions
+    const funcs = new Map<string, string>();
+    const fnPat = /function\s+([A-Za-z_0-9]+)\s*\([^)]*\)\s*\{/g;
+    let m: RegExpExecArray | null;
+    while ((m = fnPat.exec(rules)) !== null) {
+      let i = fnPat.lastIndex;
+      let depth = 1;
+      while (i < rules.length && depth > 0) {
+        if (rules[i] === '{') depth++;
+        else if (rules[i] === '}') depth--;
+        i++;
+      }
+      funcs.set(m[1], rules.slice(fnPat.lastIndex, i - 1));
+    }
+
+    const celRawNodes = (expr: string): number => {
+      const cleaned = expr
+        .replace(/\blet\s+[A-Za-z_0-9]+\s*=/g, '')
+        .replace(/\breturn\b/g, '')
+        .replace(/\/databases\/\$\(database\)\/documents(?:\/[^\s)]+)+/g, ' __PATH__ ');
+      const matches = cleaned.match(
+        /"[^"]*"|'[^']*'|&&|\|\||==|!=|<=|>=|[+\-*/%!<>]|\bin\b|\bis\b|[A-Za-z_][A-Za-z_0-9]*|\d+|\[/g
+      );
+      return matches ? matches.length : 0;
+    };
+
+    const celExpanded = (expr: string, depth = 0): number => {
+      expect(depth).toBeLessThan(20);
+      let extra = 0;
+      const callPat = /\b([A-Za-z_][A-Za-z_0-9]*)\s*\(/g;
+      let cm: RegExpExecArray | null;
+      while ((cm = callPat.exec(expr)) !== null) {
+        const fnBody = funcs.get(cm[1]);
+        if (fnBody !== undefined) {
+          extra += celExpanded(fnBody, depth + 1);
+        }
+      }
+      return celRawNodes(expr) + extra;
+    };
+
+    // Every allow rule's worst-case expanded CEL AST must stay safely below 850 (< 1000 cap)
+    const allowPat = /allow\s+([^:]+):\s*if\s*([^;]+);/g;
+    const counts: Array<{ ops: string; cel: number }> = [];
+    let am: RegExpExecArray | null;
+    while ((am = allowPat.exec(rules)) !== null) {
+      const cel = celExpanded(am[2]);
+      counts.push({ ops: am[1].trim(), cel });
+      expect(cel).toBeLessThan(850);
+    }
+    expect(counts.length).toBeGreaterThan(20);
+
+    // Ensure canUpdateUser expands hasUnresolvedDeletionLock only once & isAdminEmail only once inside canUpdateUserAuthorized
+    const canUpdateUserBody = funcs.get('canUpdateUser') ?? '';
+    const canUpdateUserAuthBody = funcs.get('canUpdateUserAuthorized') ?? '';
+    expect(canUpdateUserBody.match(/hasUnresolvedDeletionLock\(/g)?.length).toBe(1);
+    expect(canUpdateUserAuthBody.match(/hasUnresolvedDeletionLock\(/g)).toBeNull();
+    expect(canUpdateUserAuthBody.match(/isAdminEmail\(/g)?.length).toBe(1);
+
+    // isValidUserProfile must run after Tier 1/2/3 authorization & diff guards for fast short-circuit denial
+    const tierBranchIdx = canUpdateUserAuthBody.indexOf('canAdminOrLegacyBackfillUser(');
+    const validProfileIdx = canUpdateUserAuthBody.indexOf('isValidUserProfile(');
+    expect(tierBranchIdx).toBeGreaterThan(-1);
+    expect(validProfileIdx).toBeGreaterThan(tierBranchIdx);
+
+    // devices delete must NOT re-expand hasAppAccess alongside !hasUnresolvedDeletionLock
+    const devicesBlock = rules.match(/match \/devices\/\{slotId\}\s*\{[\s\S]*?allow delete:[\s\S]*?;\s*\}/)?.[0] ?? '';
+    const devicesDeleteRule = devicesBlock.match(/allow delete:[\s\S]*?;/)?.[0] ?? '';
+    expect(devicesDeleteRule).toContain('!hasUnresolvedDeletionLock(userId)');
+    expect(devicesDeleteRule).not.toContain('hasAppAccess(');
+  });
 });
