@@ -73,11 +73,19 @@ service cloud.firestore {
     }
 
     function hasAppAccess(userId) {
-      return isVerifiedOwner(userId) && (isAdmin() || hasActiveLicense(userId));
+      return isVerifiedOwner(userId)
+        && !hasUnresolvedDeletionLock(userId)
+        && (isAdmin() || hasActiveLicense(userId));
     }
 
     function habitExists(userId, habitId) {
       return exists(/databases/$(database)/documents/users/$(userId)/habits/$(habitId));
+    }
+
+    function hasDeletionLockTokenClaim() {
+      return isSignedIn()
+        && ('accountDeletionPending' in request.auth.token)
+        && request.auth.token.accountDeletionPending == true;
     }
 
     function hasUidDeletionLock(userId) {
@@ -85,7 +93,8 @@ service cloud.firestore {
     }
 
     function hasEmailDeletionLock() {
-      return ('email' in request.auth.token)
+      return isSignedIn()
+        && ('email' in request.auth.token)
         && request.auth.token.email is string
         && request.auth.token.email.size() > 0
         && exists(
@@ -96,7 +105,9 @@ service cloud.firestore {
     }
 
     function hasUnresolvedDeletionLock(userId) {
-      return hasUidDeletionLock(userId) || hasEmailDeletionLock();
+      return hasDeletionLockTokenClaim()
+        || hasUidDeletionLock(userId)
+        || hasEmailDeletionLock();
     }
 
     // --- Validation Blueprints ---
@@ -224,6 +235,9 @@ service cloud.firestore {
       let inc = request.resource.data;
       let ex = resource.data;
       return isValidId(userId)
+        && isSignedIn()
+        && !hasUnresolvedDeletionLock(userId)
+        && (isOwner(userId) || !hasUnresolvedDeletionLock(request.auth.uid))
         && isValidUserProfile(inc, userId)
         && (!('uid' in ex) || !(ex.uid is string) || ex.uid != userId || inc.uid == ex.uid)
         && (!('createdAt' in ex) || !(ex.createdAt is timestamp) || inc.createdAt == ex.createdAt)
@@ -395,11 +409,12 @@ service cloud.firestore {
 
     // --- Collection Rules ---
     match /adminReviewLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(logId) && isAdmin() && !hasUnresolvedDeletionLock(request.auth.uid);
+      allow list: if isAdmin() && !hasUnresolvedDeletionLock(request.auth.uid);
 
       allow create: if isValidId(logId)
         && isAdmin()
+        && !hasUnresolvedDeletionLock(request.auth.uid)
         && isValidAdminReviewLog(incoming())
         && incoming().createdAt == request.time;
 
@@ -407,8 +422,12 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId)
+        && (
+          (isOwner(userId) && !hasUnresolvedDeletionLock(userId))
+          || (isAdmin() && userId != request.auth.uid && !hasUnresolvedDeletionLock(request.auth.uid))
+        );
+      allow list: if isAdmin() && !hasUnresolvedDeletionLock(request.auth.uid);
 
       allow create: if isValidId(userId)
         && isVerifiedOwner(userId)
@@ -431,8 +450,13 @@ service cloud.firestore {
 
       // Registered Devices (unlimited devices per verified email on the same account)
       match /devices/{slotId} {
-        allow get: if isValidId(userId) && isValidId(slotId) && (isVerifiedOwner(userId) || isAdmin());
-        allow list: if (isVerifiedOwner(userId) && existing().userId == request.auth.uid) || isAdmin();
+        allow get: if isValidId(userId) && isValidId(slotId)
+          && (
+            (isVerifiedOwner(userId) && !hasUnresolvedDeletionLock(userId))
+            || (isAdmin() && userId != request.auth.uid && !hasUnresolvedDeletionLock(request.auth.uid))
+          );
+        allow list: if (isVerifiedOwner(userId) && !hasUnresolvedDeletionLock(userId) && existing().userId == request.auth.uid)
+          || (isAdmin() && userId != request.auth.uid && !hasUnresolvedDeletionLock(request.auth.uid));
 
         allow create: if isValidId(userId) && isValidId(slotId)
           && hasAppAccess(userId)
@@ -453,8 +477,10 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'userAgentShort', 'lastSeenAt']);
 
         allow delete: if isValidId(userId) && isValidId(slotId)
+          && isSignedIn()
+          && !hasUnresolvedDeletionLock(userId)
           && (
-            isAdmin()
+            (isAdmin() && !hasUnresolvedDeletionLock(request.auth.uid))
             || (hasAppAccess(userId) && !existsAfter(/databases/$(database)/documents/users/$(userId)))
             || (isVerifiedOwner(userId) && !userDocExists(userId))
           );
@@ -622,7 +648,10 @@ service cloud.firestore {
     // Central server-managed account deletion audit/state records (clients can ONLY read their own single doc by ID; NEVER list/create/update/delete)
     match /accountDeletionRecords/{operationId} {
       allow get: if isValidId(operationId)
-        && ((isSignedIn() && resource != null && resource.data.uid == request.auth.uid) || isAdmin());
+        && (
+          (isSignedIn() && resource != null && resource.data.uid == request.auth.uid)
+          || (isAdmin() && !hasUnresolvedDeletionLock(request.auth.uid))
+        );
       allow list, create, update, delete: if false;
     }
 

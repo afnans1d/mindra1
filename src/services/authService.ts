@@ -1114,41 +1114,70 @@ export async function deleteUserAccountAndData(
           'قاعدة البيانات غير مهيأة حاليًا.'
         );
       }
-      const userSnap = await getDocFromServer(doc(db, 'users', uid));
-      if (isResumeAfterFirestore) {
-        if (userSnap.exists()) {
-          const mapped = mapDocToUserProfile(
-            activeUser,
-            userSnap.data() as Record<string, unknown>
-          );
-          if (!hasFullAppAccess(activeUser, mapped) || !activeUser.emailVerified) {
-            throw new AccountDeletionStageError(
-              'permissionCheck',
-              'permission-denied',
-              'حسابك لا يملك صلاحية حذف البيانات السحابية حاليًا، وتظل بياناتك محفوظة كما هي.'
-            );
-          }
-          resolvedShouldDeleteCloud = true;
-        } else {
-          resolvedShouldDeleteCloud = false;
-        }
-        return;
-      }
 
-      if (!userSnap.exists()) {
+      if (initialState?.operationId && isResumeAfterFirestore) {
         resolvedShouldDeleteCloud = false;
         return;
       }
 
-      const mapped = mapDocToUserProfile(activeUser, userSnap.data() as Record<string, unknown>);
-      if (!hasFullAppAccess(activeUser, mapped) || !activeUser.emailVerified) {
-        throw new AccountDeletionStageError(
-          'permissionCheck',
-          'permission-denied',
-          'حسابك لا يملك صلاحية حذف البيانات السحابية حاليًا (الحساب غير مفعّل أو مرفوض/موقوف)، وتظل بياناتك محفوظة كما هي.'
-        );
+      try {
+        const userSnap = await getDocFromServer(doc(db, 'users', uid));
+        if (isResumeAfterFirestore) {
+          if (userSnap.exists()) {
+            const mapped = mapDocToUserProfile(
+              activeUser,
+              userSnap.data() as Record<string, unknown>
+            );
+            if (!hasFullAppAccess(activeUser, mapped) || !activeUser.emailVerified) {
+              throw new AccountDeletionStageError(
+                'permissionCheck',
+                'permission-denied',
+                'حسابك لا يملك صلاحية حذف البيانات السحابية حاليًا، وتظل بياناتك محفوظة كما هي.'
+              );
+            }
+            resolvedShouldDeleteCloud = true;
+          } else {
+            resolvedShouldDeleteCloud = false;
+          }
+          return;
+        }
+
+        if (!userSnap.exists()) {
+          resolvedShouldDeleteCloud = false;
+          return;
+        }
+
+        const mapped = mapDocToUserProfile(activeUser, userSnap.data() as Record<string, unknown>);
+        if (!hasFullAppAccess(activeUser, mapped) || !activeUser.emailVerified) {
+          throw new AccountDeletionStageError(
+            'permissionCheck',
+            'permission-denied',
+            'حسابك لا يملك صلاحية حذف البيانات السحابية حاليًا (الحساب غير مفعّل أو مرفوض/موقوف)، وتظل بياناتك محفوظة كما هي.'
+          );
+        }
+        resolvedShouldDeleteCloud = true;
+      } catch (error) {
+        if (error instanceof AccountDeletionStageError) {
+          throw error;
+        }
+        const code = getAuthErrorCode(error).toLowerCase();
+        if (code.includes('permission-denied')) {
+          const activeServerStatus = await serverClient
+            .inspectAuthenticatedAccountDeletionStatus()
+            .catch(() => null);
+          if (
+            activeServerStatus?.hasUnresolvedDeletion &&
+            activeServerStatus.action === 'resume_existing_uid' &&
+            activeServerStatus.record?.uid === uid &&
+            activeServerStatus.record.status !== 'closed'
+          ) {
+            resolvedShouldDeleteCloud =
+              Boolean(activeUser.emailVerified) && !isResumeAfterFirestore;
+            return;
+          }
+        }
+        throw error;
       }
-      resolvedShouldDeleteCloud = true;
     },
     initServerDeletionRecord: async () => {
       // Creates the central server-side deletion record + UID/email locks BEFORE touching any account data
@@ -1161,7 +1190,9 @@ export async function deleteUserAccountAndData(
     },
     deleteCloudCollectionsAndProfile: async ({ operationId }) => {
       if (operationId) {
+        // Server Admin SDK bypasses client deletion locks and verifies zero remaining user docs
         await serverClient.executeServerCloudDataDeletion({ operationId });
+        return;
       }
       if (resolvedShouldDeleteCloud && db) {
         await deleteAllUserCloudDataFromServer(uid);

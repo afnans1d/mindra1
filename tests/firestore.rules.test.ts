@@ -1197,4 +1197,448 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       })
     );
   });
+
+  it('10. Unresolved UID, Email, and token-claim deletion locks block ALL client get/list/create/update/delete across all 8 collections & cross-device sessions', async () => {
+    const emailHash = sha256LowerHex('deleting@example.com');
+    const secondUidEmailHash = sha256LowerHex('sharedlocked@example.com');
+
+    await harness.withSecurityRulesDisabled(async (db) => {
+      for (const [uid, email] of [
+        ['u_deleting', 'deleting@example.com'],
+        ['u_second_uid', 'SharedLocked@Example.com'],
+        ['u_claim_only', 'claimonly@example.com'],
+      ] as const) {
+        await setDoc(doc(db, 'users', uid), {
+          uid,
+          displayName: `User ${uid}`,
+          email,
+          photoURL: '',
+          preferences: DEFAULT_PREFS,
+          accountStatus: 'approved',
+          licenseType: 'lifetime',
+          licenseStatus: 'active',
+          maxDevices: 2,
+          reviewedAt: Timestamp.fromMillis(1700000000000),
+          reviewedBy: 'afnanva59@gmail.com',
+          reviewNote: 'Active',
+          createdAt: Timestamp.fromMillis(1700000000000),
+          updatedAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'devices', 'slot_1'), {
+          userId: uid,
+          slotId: 'slot_1',
+          deviceId: 'dev_locked_12345',
+          label: 'Mac • Chrome',
+          userAgentShort: 'Mac',
+          createdAt: Timestamp.fromMillis(1700000000000),
+          lastSeenAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'appState', 'heroBanner'), {
+          userId: uid,
+          stateKey: 'heroBanner',
+          mode: 'default',
+          dataUrl: '',
+          positionX: 50,
+          positionY: 50,
+          zoom: 1,
+          clientUpdatedAt: 1,
+          updatedAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'habits', 'h_lock'), {
+          userId: uid,
+          title: 'عادة مقفلة',
+          description: '',
+          type: 'positive',
+          color: 'lavender',
+          frequencyType: 'daily',
+          targetDays: [],
+          weeklyTarget: 3,
+          isMain: false,
+          archived: false,
+          sortOrder: 0,
+          createdAt: Timestamp.fromMillis(1700000000000),
+          updatedAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'habitEntries', 'h_lock_2026-12-10'), {
+          userId: uid,
+          habitId: 'h_lock',
+          dateKey: '2026-12-10',
+          status: 'done',
+          createdAt: Timestamp.fromMillis(1700000000000),
+          updatedAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'notes', 'n_lock'), {
+          userId: uid,
+          title: 'ملاحظة',
+          content: 'محتوى',
+          dateKey: '2026-12-10',
+          createdAt: Timestamp.fromMillis(1700000000000),
+          updatedAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'dailyMetrics', '2026-12-10'), {
+          userId: uid,
+          dateKey: '2026-12-10',
+          mood: 'calm',
+          energyLevel: 'high',
+          stressLevel: 'low',
+          gratitudeItems: [],
+          moments: [],
+          createdAt: Timestamp.fromMillis(1700000000000),
+          updatedAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'monthlyGoals', 'g_lock'), {
+          userId: uid,
+          title: 'هدف',
+          monthKey: '2026-12',
+          completed: false,
+          createdAt: Timestamp.fromMillis(1700000000000),
+          updatedAt: Timestamp.fromMillis(1700000000000),
+        });
+      }
+
+      // Lock 1: UID-only lock for u_deleting
+      await setDoc(doc(db, 'accountDeletionLocks', 'uid_u_deleting'), {
+        lockType: 'uid',
+        activeOperationId: 'del_op_uid_1',
+        uid: 'u_deleting',
+        emailHash,
+        updatedAt: '2026-12-14T00:00:00.000Z',
+      });
+      // Lock 2: Email-only lock matching u_second_uid (case-insensitive)
+      await setDoc(doc(db, 'accountDeletionLocks', `email_${secondUidEmailHash}`), {
+        lockType: 'email',
+        activeOperationId: 'del_op_email_1',
+        uid: 'u_orig_deleted',
+        emailHash: secondUidEmailHash,
+        updatedAt: '2026-12-14T00:00:00.000Z',
+      });
+    });
+
+    const uidLockedDb = harness.authenticatedFirestore('u_deleting', {
+      email: 'deleting@example.com',
+      email_verified: true,
+    });
+    const emailLockedSecondDeviceDb = harness.authenticatedFirestore('u_second_uid', {
+      email: 'sharedlocked@example.com',
+      email_verified: true,
+    });
+    const claimLockedDb = harness.authenticatedFirestore('u_claim_only', {
+      email: 'claimonly@example.com',
+      email_verified: true,
+      accountDeletionPending: true,
+    });
+
+    for (const [uid, clientDb] of [
+      ['u_deleting', uidLockedDb],
+      ['u_second_uid', emailLockedSecondDeviceDb],
+      ['u_claim_only', claimLockedDb],
+    ] as const) {
+      // 1) /users/{uid}: get, update, delete ALL blocked
+      await assertFails(getDoc(doc(clientDb, 'users', uid)));
+      await assertFails(
+        updateDoc(doc(clientDb, 'users', uid), {
+          displayName: 'Tampered Mid-Deletion',
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(deleteDoc(doc(clientDb, 'users', uid)));
+
+      // 2) /devices: get, list (getDocs), create, update, delete ALL blocked
+      await assertFails(getDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
+      await assertFails(
+        getDocs(query(collection(clientDb, 'users', uid, 'devices'), where('userId', '==', uid)))
+      );
+      await assertFails(
+        setDoc(doc(clientDb, 'users', uid, 'devices', 'slot_device_b'), {
+          userId: uid,
+          slotId: 'slot_device_b',
+          deviceId: 'dev_b_98765432',
+          label: 'Device B',
+          userAgentShort: 'Safari',
+          createdAt: serverTimestamp(),
+          lastSeenAt: serverTimestamp(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1'), {
+          label: 'Updated While Locked',
+          lastSeenAt: serverTimestamp(),
+        })
+      );
+      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
+
+      // 3) /appState: get, list, create/update, delete ALL blocked
+      await assertFails(getDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner')));
+      await assertFails(
+        getDocs(query(collection(clientDb, 'users', uid, 'appState'), where('userId', '==', uid)))
+      );
+      await assertFails(
+        setDoc(doc(clientDb, 'users', uid, 'appState', 'calendarPlanner'), {
+          userId: uid,
+          stateKey: 'calendarPlanner',
+          mode: 'both',
+          payloadJson: '{"mode":"both"}',
+          clientUpdatedAt: 99,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner')));
+
+      // 4) /habits: get, list, create, update, delete ALL blocked
+      await assertFails(getDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock')));
+      await assertFails(
+        getDocs(query(collection(clientDb, 'users', uid, 'habits'), where('userId', '==', uid)))
+      );
+      await assertFails(
+        setDoc(doc(clientDb, 'users', uid, 'habits', 'h_new'), {
+          userId: uid,
+          title: 'New Habit',
+          description: '',
+          type: 'positive',
+          color: 'lavender',
+          frequencyType: 'daily',
+          targetDays: [],
+          weeklyTarget: 3,
+          isMain: false,
+          archived: false,
+          sortOrder: 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock'), {
+          archived: true,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock')));
+
+      // 5) /habitEntries: get, list, create, update, delete ALL blocked
+      await assertFails(getDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10')));
+      await assertFails(
+        getDocs(
+          query(collection(clientDb, 'users', uid, 'habitEntries'), where('userId', '==', uid))
+        )
+      );
+      await assertFails(
+        setDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-11'), {
+          userId: uid,
+          habitId: 'h_lock',
+          dateKey: '2026-12-11',
+          status: 'done',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10'), {
+          status: 'skipped',
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(
+        deleteDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10'))
+      );
+
+      // 6) /notes: get, list, create, update, delete ALL blocked
+      await assertFails(getDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock')));
+      await assertFails(
+        getDocs(query(collection(clientDb, 'users', uid, 'notes'), where('userId', '==', uid)))
+      );
+      await assertFails(
+        setDoc(doc(clientDb, 'users', uid, 'notes', 'n_new'), {
+          userId: uid,
+          title: 'New',
+          content: 'Blocked',
+          dateKey: '2026-12-11',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock'), {
+          title: 'Updated',
+          content: 'Blocked',
+          dateKey: '2026-12-10',
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock')));
+
+      // 7) /dailyMetrics: get, list, create, update, delete ALL blocked
+      await assertFails(getDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10')));
+      await assertFails(
+        getDocs(
+          query(collection(clientDb, 'users', uid, 'dailyMetrics'), where('userId', '==', uid))
+        )
+      );
+      await assertFails(
+        setDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-11'), {
+          userId: uid,
+          dateKey: '2026-12-11',
+          mood: 'calm',
+          gratitudeItems: [],
+          moments: [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10'), {
+          mood: 'grateful',
+          gratitudeItems: [],
+          moments: [],
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10')));
+
+      // 8) /monthlyGoals: get, list, create, update, delete ALL blocked
+      await assertFails(getDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock')));
+      await assertFails(
+        getDocs(
+          query(collection(clientDb, 'users', uid, 'monthlyGoals'), where('userId', '==', uid))
+        )
+      );
+      await assertFails(
+        setDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_new'), {
+          userId: uid,
+          title: 'Goal New',
+          monthKey: '2026-12',
+          completed: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(
+        updateDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock'), {
+          completed: true,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertFails(deleteDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock')));
+    }
+
+    // Even AFTER server Admin SDK deletes /users/u_deleting while lock remains active, client STILL cannot delete devices
+    await harness.withSecurityRulesDisabled(async (db) => {
+      await deleteDoc(doc(db, 'users', 'u_deleting'));
+    });
+    await assertFails(deleteDoc(doc(uidLockedDb, 'users', 'u_deleting', 'devices', 'slot_1')));
+  });
+
+  it('11. Deletion locks isolate other users & immutable adminReviewLogs cleanly, enforce Admin self-lock, and restore normal access when cleared', async () => {
+    await harness.withSecurityRulesDisabled(async (db) => {
+      await setDoc(doc(db, 'users', 'u_safe'), {
+        uid: 'u_safe',
+        displayName: 'Safe User',
+        email: 'safe@example.com',
+        photoURL: '',
+        preferences: DEFAULT_PREFS,
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: Timestamp.fromMillis(1700000000000),
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: '',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_safe', 'notes', 'n_safe'), {
+        userId: 'u_safe',
+        title: 'آمنة',
+        content: 'بيانات مستخدم آخر لا تتأثر',
+        dateKey: '2026-12-10',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_admin'), {
+        uid: 'u_admin',
+        displayName: 'Admin',
+        email: 'afnanva59@gmail.com',
+        photoURL: '',
+        preferences: DEFAULT_PREFS,
+        accountStatus: 'pending',
+        licenseType: 'none',
+        licenseStatus: 'inactive',
+        maxDevices: 2,
+        reviewedAt: null,
+        reviewedBy: '',
+        reviewNote: '',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      await setDoc(doc(db, 'users', 'u_admin', 'notes', 'n_admin'), {
+        userId: 'u_admin',
+        title: 'Admin Note',
+        content: 'Private',
+        dateKey: '2026-12-10',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
+      });
+      // Unrelated user has an active lock
+      await setDoc(doc(db, 'accountDeletionLocks', 'uid_u_locked_other'), {
+        lockType: 'uid',
+        activeOperationId: 'del_other',
+        uid: 'u_locked_other',
+        emailHash: sha256LowerHex('lockedother@example.com'),
+        updatedAt: '2026-12-14T00:00:00.000Z',
+      });
+    });
+
+    const safeDb = harness.authenticatedFirestore('u_safe', {
+      email: 'safe@example.com',
+      email_verified: true,
+    });
+    const adminDb = harness.authenticatedFirestore('u_admin', {
+      email: 'afnanva59@gmail.com',
+      email_verified: true,
+    });
+
+    // Safe user and unlocked Admin remain 100% functional
+    await assertSucceeds(getDoc(doc(safeDb, 'users', 'u_safe')));
+    await assertSucceeds(getDoc(doc(safeDb, 'users', 'u_safe', 'notes', 'n_safe')));
+    await assertSucceeds(getDocs(query(collection(adminDb, 'users'), limit(100))));
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'adminReviewLogs', 'log_safe_audit'), {
+        targetUid: 'u_safe',
+        targetEmail: 'safe@example.com',
+        targetDisplayName: 'Safe User',
+        action: 'approve',
+        previousAccountStatus: 'pending',
+        nextAccountStatus: 'approved',
+        previousLicenseStatus: 'inactive',
+        nextLicenseStatus: 'active',
+        note: 'Unaffected by other deletion lock',
+        actorUid: 'u_admin',
+        actorEmail: 'afnanva59@gmail.com',
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(getDocs(collection(adminDb, 'adminReviewLogs')));
+
+    // When primary owner afnanva59@gmail.com has a deletion lock, their own data AND Admin access are blocked
+    await harness.withSecurityRulesDisabled(async (db) => {
+      await setDoc(doc(db, 'accountDeletionLocks', 'uid_u_admin'), {
+        lockType: 'uid',
+        activeOperationId: 'del_admin_1',
+        uid: 'u_admin',
+        emailHash: sha256LowerHex('afnanva59@gmail.com'),
+        updatedAt: '2026-12-14T00:00:00.000Z',
+      });
+    });
+    await assertFails(getDoc(doc(adminDb, 'users', 'u_admin')));
+    await assertFails(getDoc(doc(adminDb, 'users', 'u_admin', 'notes', 'n_admin')));
+    await assertFails(getDocs(query(collection(adminDb, 'users'), limit(100))));
+    await assertFails(getDocs(collection(adminDb, 'adminReviewLogs')));
+
+    // Removing the lock cleanly restores access
+    await harness.withSecurityRulesDisabled(async (db) => {
+      await deleteDoc(doc(db, 'accountDeletionLocks', 'uid_u_admin'));
+    });
+    await assertSucceeds(getDoc(doc(adminDb, 'users', 'u_admin')));
+    await assertSucceeds(getDoc(doc(adminDb, 'users', 'u_admin', 'notes', 'n_admin')));
+    await assertSucceeds(getDocs(collection(adminDb, 'adminReviewLogs')));
+  });
 });

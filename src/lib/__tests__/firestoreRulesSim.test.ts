@@ -14,6 +14,7 @@ interface AuthToken {
   uid: string;
   email: string;
   email_verified: boolean;
+  accountDeletionPending?: boolean;
 }
 
 type DocRecord = Record<string, unknown>;
@@ -76,7 +77,11 @@ function hasActiveLicense(db: SimDb, userId: string): boolean {
 }
 
 function hasAppAccess(db: SimDb, auth: AuthToken | null, userId: string): boolean {
-  return isVerifiedOwner(auth, userId) && (isAdmin(auth) || hasActiveLicense(db, userId));
+  return (
+    isVerifiedOwner(auth, userId) &&
+    !hasUnresolvedDeletionLock(db, auth, userId) &&
+    (isAdmin(auth) || hasActiveLicense(db, userId))
+  );
 }
 
 function hasAllKeys(obj: DocRecord, keys: string[]): boolean {
@@ -196,12 +201,21 @@ function sha256EmailLower(email: string): string {
 }
 
 function hasUnresolvedDeletionLock(db: SimDb, auth: AuthToken | null, userId: string): boolean {
+  if (auth?.accountDeletionPending === true) return true;
   if (db.accountDeletionLocks.has(`uid_${userId}`)) return true;
   if (auth && typeof auth.email === 'string' && auth.email.length > 0) {
     const emailHash = sha256EmailLower(auth.email);
     if (db.accountDeletionLocks.has(`email_${emailHash}`)) return true;
   }
   return false;
+}
+
+function evalUserGet(db: SimDb, auth: AuthToken | null, userId: string): boolean {
+  if (!isValidId(userId) || !auth) return false;
+  if (auth.uid === userId) {
+    return !hasUnresolvedDeletionLock(db, auth, userId);
+  }
+  return isAdmin(auth) && !hasUnresolvedDeletionLock(db, auth, auth.uid);
 }
 
 function evalDeletionRecordGet(db: SimDb, auth: AuthToken | null, operationId: string): boolean {
@@ -258,6 +272,9 @@ function evalUserUpdate(
   const incoming: DocRecord = { ...existing, ...patch };
   if (
     !isValidId(userId) ||
+    !auth ||
+    hasUnresolvedDeletionLock(db, auth, userId) ||
+    (auth.uid !== userId && hasUnresolvedDeletionLock(db, auth, auth.uid)) ||
     !isValidUserProfile(incoming, userId) ||
     ('uid' in existing && typeof existing.uid === 'string' && existing.uid === userId && incoming.uid !== existing.uid) ||
     ('createdAt' in existing && existing.createdAt && incoming.createdAt !== existing.createdAt) ||
@@ -341,12 +358,21 @@ function evalUserDelete(db: SimDb, auth: AuthToken | null, userId: string): bool
   return isValidId(userId) && hasAppAccess(db, auth, userId);
 }
 
-function evalUsersList(auth: AuthToken | null): boolean {
-  return isAdmin(auth);
+function evalUsersList(auth: AuthToken | null, db?: SimDb): boolean {
+  return Boolean(auth && isAdmin(auth) && (!db || !hasUnresolvedDeletionLock(db, auth, auth.uid)));
 }
 
 function evalHabitReadOrWrite(db: SimDb, auth: AuthToken | null, userId: string, habitId: string): boolean {
   return isValidId(userId) && isValidId(habitId) && hasAppAccess(db, auth, userId);
+}
+
+function evalHabitEntryReadOrWrite(
+  db: SimDb,
+  auth: AuthToken | null,
+  userId: string,
+  entryId: string
+): boolean {
+  return isValidId(userId) && isValidId(entryId) && hasAppAccess(db, auth, userId);
 }
 
 function evalNoteReadOrWrite(db: SimDb, auth: AuthToken | null, userId: string, noteId: string): boolean {
@@ -355,6 +381,15 @@ function evalNoteReadOrWrite(db: SimDb, auth: AuthToken | null, userId: string, 
 
 function evalDailyMetricRead(db: SimDb, auth: AuthToken | null, userId: string, dateKey: string): boolean {
   return isValidId(userId) && isDateKey(dateKey) && hasAppAccess(db, auth, userId);
+}
+
+function evalMonthlyGoalReadOrWrite(
+  db: SimDb,
+  auth: AuthToken | null,
+  userId: string,
+  goalId: string
+): boolean {
+  return isValidId(userId) && isValidId(goalId) && hasAppAccess(db, auth, userId);
 }
 
 function evalAppStateReadOrWrite(
@@ -400,6 +435,27 @@ function evalDeviceUpdate(db: SimDb, auth: AuthToken | null, userId: string, slo
   );
 }
 
+function evalDeviceGet(
+  db: SimDb,
+  auth: AuthToken | null,
+  userId: string,
+  slotId: string
+): boolean {
+  if (!isValidId(userId) || !isValidId(slotId) || !auth) return false;
+  if (isVerifiedOwner(auth, userId)) {
+    return !hasUnresolvedDeletionLock(db, auth, userId);
+  }
+  return isAdmin(auth) && auth.uid !== userId && !hasUnresolvedDeletionLock(db, auth, auth.uid);
+}
+
+function evalDeviceList(db: SimDb, auth: AuthToken | null, userId: string): boolean {
+  if (!auth) return false;
+  if (isVerifiedOwner(auth, userId)) {
+    return !hasUnresolvedDeletionLock(db, auth, userId);
+  }
+  return isAdmin(auth) && auth.uid !== userId && !hasUnresolvedDeletionLock(db, auth, auth.uid);
+}
+
 function evalDeviceDelete(
   db: SimDb,
   auth: AuthToken | null,
@@ -410,20 +466,29 @@ function evalDeviceDelete(
   return (
     isValidId(userId) &&
     isValidId(slotId) &&
-    (isAdmin(auth) ||
+    Boolean(auth) &&
+    !hasUnresolvedDeletionLock(db, auth, userId) &&
+    ((isAdmin(auth) && !hasUnresolvedDeletionLock(db, auth, auth!.uid)) ||
       (hasAppAccess(db, auth, userId) && atomicUserDeleted) ||
       (isVerifiedOwner(auth, userId) && !db.users.has(userId)))
   );
 }
 
-function evalAdminLogReadOrList(auth: AuthToken | null): boolean {
-  return isAdmin(auth);
+function evalAdminLogReadOrList(auth: AuthToken | null, db?: SimDb): boolean {
+  return Boolean(auth && isAdmin(auth) && (!db || !hasUnresolvedDeletionLock(db, auth, auth.uid)));
 }
 
-function evalAdminLogCreate(auth: AuthToken | null, logId: string, incoming: DocRecord): boolean {
+function evalAdminLogCreate(
+  auth: AuthToken | null,
+  logId: string,
+  incoming: DocRecord,
+  db?: SimDb
+): boolean {
   return (
     isValidId(logId) &&
+    Boolean(auth) &&
     isAdmin(auth) &&
+    (!db || !hasUnresolvedDeletionLock(db, auth, auth!.uid)) &&
     hasAllKeys(incoming, [
       'targetUid',
       'targetEmail',
@@ -463,13 +528,14 @@ describe('Firestore config & rules static contract', () => {
     expect(rules).toContain('isValidHeroBannerState(');
     expect(rules).toContain('isValidCalendarPlannerState(');
     expect(rules).toContain('allow update, delete: if false;');
-    expect(rules).toContain('allow list: if isAdmin();');
+    expect(rules).toContain('allow list: if isAdmin() && !hasUnresolvedDeletionLock(request.auth.uid);');
     expect(rules).toContain("incoming().accountStatus == 'pending'");
     expect(rules).toContain('hasActiveLicense(userId)');
     expect(rules).toContain("'email_verified' in request.auth.token");
     expect(rules).toContain('userDocExists(userId)');
     expect(rules).toContain('hasActiveLicenseFields(get(/databases/$(database)/documents/users/$(userId)).data)');
     expect(rules).toContain('canAdminOrLegacyBackfillUser(userId, ex, inc)');
+    expect(rules).toContain('hasDeletionLockTokenClaim()');
     expect(rules).toContain('hasUnresolvedDeletionLock(userId)');
     expect(rules).toContain('match /accountDeletionRecords/{operationId}');
     expect(rules).toContain('match /accountDeletionLocks/{lockKey}');
@@ -1097,5 +1163,140 @@ describe('Firestore Security Rules Simulation (8 required scenarios)', () => {
         db
       )
     ).toBe(true);
+  });
+
+  it('10. Active deletion locks (UID, email, claim) block ALL client get/list/create/update/delete across all 8 collections while keeping other users and non-deleting Admin intact', () => {
+    const db = createEmptyDb();
+    const owner: AuthToken = { uid: 'u_del', email: 'del@example.com', email_verified: true };
+    const secondUidSameEmail: AuthToken = {
+      uid: 'u_del_other_uid',
+      email: 'DEL@Example.com',
+      email_verified: true,
+    };
+    const claimLocked: AuthToken = {
+      uid: 'u_claim',
+      email: 'claim@example.com',
+      email_verified: true,
+      accountDeletionPending: true,
+    };
+    const safeOther: AuthToken = { uid: 'u_safe', email: 'safe@example.com', email_verified: true };
+    const admin: AuthToken = { uid: 'u_admin', email: 'afnanva59@gmail.com', email_verified: true };
+
+    for (const [uid, email] of [
+      ['u_del', 'del@example.com'],
+      ['u_del_other_uid', 'DEL@Example.com'],
+      ['u_claim', 'claim@example.com'],
+      ['u_safe', 'safe@example.com'],
+      ['u_admin', 'afnanva59@gmail.com'],
+    ] as const) {
+      db.users.set(uid, {
+        uid,
+        displayName: uid,
+        email,
+        photoURL: '',
+        preferences: defaultPrefs,
+        accountStatus: 'approved',
+        licenseType: 'lifetime',
+        licenseStatus: 'active',
+        maxDevices: 2,
+        reviewedAt: 1700000000,
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: '',
+        createdAt: 1700000000,
+        updatedAt: 1700000000,
+      });
+    }
+
+    const deviceDoc: DocRecord = {
+      userId: 'u_del',
+      slotId: 'slot_1',
+      deviceId: 'dev_slot_123456',
+      label: 'Mac',
+      userAgentShort: 'Mac',
+      createdAt: SERVER_TIME,
+      lastSeenAt: SERVER_TIME,
+    };
+    db.devices.set('u_del/slot_1', deviceDoc);
+
+    // Baseline: before lock, owner accesses all 8 collections cleanly
+    expect(evalUserGet(db, owner, 'u_del')).toBe(true);
+    expect(evalDeviceGet(db, owner, 'u_del', 'slot_1')).toBe(true);
+    expect(evalDeviceList(db, owner, 'u_del')).toBe(true);
+    expect(evalAppStateReadOrWrite(db, owner, 'u_del', 'heroBanner')).toBe(true);
+    expect(evalHabitReadOrWrite(db, owner, 'u_del', 'h1')).toBe(true);
+    expect(evalHabitEntryReadOrWrite(db, owner, 'u_del', 'h1_2026-12-12')).toBe(true);
+    expect(evalNoteReadOrWrite(db, owner, 'u_del', 'n1')).toBe(true);
+    expect(evalDailyMetricRead(db, owner, 'u_del', '2026-12-12')).toBe(true);
+    expect(evalMonthlyGoalReadOrWrite(db, owner, 'u_del', 'g1')).toBe(true);
+
+    // Activate UID + Email deletion lock for u_del / del@example.com
+    const delEmailHash = sha256EmailLower('del@example.com');
+    db.accountDeletionLocks.set('uid_u_del', {
+      lockType: 'uid',
+      activeOperationId: 'op_del',
+      uid: 'u_del',
+      emailHash: delEmailHash,
+    });
+    db.accountDeletionLocks.set(`email_${delEmailHash}`, {
+      lockType: 'email',
+      activeOperationId: 'op_del',
+      uid: 'u_del',
+      emailHash: delEmailHash,
+    });
+
+    // ALL client operations on all 8 collections are blocked for u_del
+    expect(evalUserGet(db, owner, 'u_del')).toBe(false);
+    expect(
+      evalUserUpdate(db, owner, 'u_del', { displayName: 'Blocked', updatedAt: SERVER_TIME })
+    ).toBe(false);
+    expect(evalUserDelete(db, owner, 'u_del')).toBe(false);
+    expect(evalDeviceGet(db, owner, 'u_del', 'slot_1')).toBe(false);
+    expect(evalDeviceList(db, owner, 'u_del')).toBe(false);
+    expect(evalDeviceCreate(db, owner, 'u_del', 'slot_2', { ...deviceDoc, slotId: 'slot_2' })).toBe(false);
+    expect(evalDeviceUpdate(db, owner, 'u_del', 'slot_1', { label: 'X', lastSeenAt: SERVER_TIME })).toBe(false);
+    expect(evalDeviceDelete(db, owner, 'u_del', 'slot_1', true)).toBe(false);
+    expect(evalAppStateReadOrWrite(db, owner, 'u_del', 'heroBanner')).toBe(false);
+    expect(evalHabitReadOrWrite(db, owner, 'u_del', 'h1')).toBe(false);
+    expect(evalHabitEntryReadOrWrite(db, owner, 'u_del', 'h1_2026-12-12')).toBe(false);
+    expect(evalNoteReadOrWrite(db, owner, 'u_del', 'n1')).toBe(false);
+    expect(evalDailyMetricRead(db, owner, 'u_del', '2026-12-12')).toBe(false);
+    expect(evalMonthlyGoalReadOrWrite(db, owner, 'u_del', 'g1')).toBe(false);
+
+    // Even AFTER Admin SDK deletes /users/u_del, client STILL cannot delete devices while lock exists
+    db.users.delete('u_del');
+    expect(evalDeviceDelete(db, owner, 'u_del', 'slot_1', false)).toBe(false);
+
+    // Another UID sharing the locked email is also blocked across all operations; claim lock blocks u_claim
+    expect(evalUserGet(db, secondUidSameEmail, 'u_del_other_uid')).toBe(false);
+    expect(evalHabitReadOrWrite(db, secondUidSameEmail, 'u_del_other_uid', 'h1')).toBe(false);
+    expect(evalAppStateReadOrWrite(db, secondUidSameEmail, 'u_del_other_uid', 'calendarPlanner')).toBe(false);
+    expect(evalUserGet(db, claimLocked, 'u_claim')).toBe(false);
+    expect(evalNoteReadOrWrite(db, claimLocked, 'u_claim', 'n1')).toBe(false);
+
+    // Non-deleting user & unlocked Admin remain completely unaffected
+    expect(evalUserGet(db, safeOther, 'u_safe')).toBe(true);
+    expect(evalHabitReadOrWrite(db, safeOther, 'u_safe', 'h_safe')).toBe(true);
+    expect(evalUsersList(admin, db)).toBe(true);
+    expect(evalAdminLogReadOrList(admin, db)).toBe(true);
+    expect(
+      evalUserUpdate(db, admin, 'u_safe', {
+        reviewNote: 'Admin OK',
+        reviewedAt: SERVER_TIME,
+        reviewedBy: 'afnanva59@gmail.com',
+        updatedAt: SERVER_TIME,
+      })
+    ).toBe(true);
+
+    // Primary owner afnanva59@gmail.com deleting THEIR OWN account is blocked on their own data & admin actions
+    db.accountDeletionLocks.set('uid_u_admin', {
+      lockType: 'uid',
+      activeOperationId: 'op_admin',
+      uid: 'u_admin',
+      emailHash: sha256EmailLower('afnanva59@gmail.com'),
+    });
+    expect(evalUserGet(db, admin, 'u_admin')).toBe(false);
+    expect(evalHabitReadOrWrite(db, admin, 'u_admin', 'h_admin')).toBe(false);
+    expect(evalUsersList(admin, db)).toBe(false);
+    expect(evalAdminLogReadOrList(admin, db)).toBe(false);
   });
 });

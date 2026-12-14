@@ -3327,4 +3327,128 @@ describe('Central server deletion records, cross-device locks & Admin SDK verifi
     expect(functionsTestSrc).toContain('clearLocalEmulatorStorageBucket');
     expect(functionsTestSrc).not.toContain('deleteFiles({ force: true })');
   });
+
+  it('32. Enforces hasUnresolvedDeletionLock across all 8 Firestore collections & keeps deletion pipeline functional when client Firestore is lock-denied', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = process.cwd();
+
+    const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
+    // hasAppAccess + canUpdateUser + users/devices/adminReviewLogs direct gates
+    expect(rules).toMatch(
+      /function hasAppAccess\(userId\)\s*\{[\s\S]*?!hasUnresolvedDeletionLock\(userId\)/
+    );
+    expect(rules).toMatch(
+      /function canUpdateUser\(userId\)\s*\{[\s\S]*?!hasUnresolvedDeletionLock\(userId\)/
+    );
+    expect(rules).toMatch(
+      /match \/users\/\{userId\}[\s\S]*?allow get:[\s\S]*?!hasUnresolvedDeletionLock\(userId\)/
+    );
+    expect(rules).toMatch(
+      /match \/devices\/\{slotId\}[\s\S]*?allow get:[\s\S]*?!hasUnresolvedDeletionLock\(userId\)[\s\S]*?allow list:[\s\S]*?!hasUnresolvedDeletionLock\(userId\)[\s\S]*?allow delete:[\s\S]*?!hasUnresolvedDeletionLock\(userId\)/
+    );
+    for (const subcol of [
+      'appState',
+      'habits',
+      'habitEntries',
+      'notes',
+      'dailyMetrics',
+      'monthlyGoals',
+    ]) {
+      expect(rules).toContain(`match /${subcol}/`);
+    }
+
+    const authSrc = fs.readFileSync(path.join(root, 'src/services/authService.ts'), 'utf8');
+    expect(authSrc).toContain('await serverClient.executeServerCloudDataDeletion({ operationId });');
+    expect(authSrc).toMatch(
+      /deleteCloudCollectionsAndProfile:\s*async \(\{ operationId \}\) => \{\s*if \(operationId\) \{\s*\/\/[^\n]*\n\s*await serverClient\.executeServerCloudDataDeletion\(\{ operationId \}\);\s*return;\s*\}/
+    );
+    expect(authSrc).toContain('inspectAuthenticatedAccountDeletionStatus');
+
+    // End-to-end simulation: once initServerDeletionRecord locks client Firestore, server deletion & closure succeed without touching locked client Firestore
+    const h = createInMemoryServerHarness();
+    setupMockBrowserEnv();
+    h.authUsers.set('u_lock_pipe', {
+      uid: 'u_lock_pipe',
+      email: 'pipe@example.com',
+      emailVerified: true,
+    });
+    h.profiles.set('u_lock_pipe', {
+      accountStatus: 'approved',
+      licenseType: 'lifetime',
+      licenseStatus: 'active',
+    });
+
+    const caller = {
+      uid: 'u_lock_pipe',
+      email: 'pipe@example.com',
+      emailVerified: true,
+      authTimeSec: Math.floor(Date.now() / 1000),
+    };
+    const clientForCaller = h.makeClientForCaller(() => caller);
+    let clientFirestoreLocked = false;
+
+    const finalState = await executeAccountDeletionPipeline({
+      uid: 'u_lock_pipe',
+      email: 'pipe@example.com',
+      shouldDeleteCloudData: true,
+      requireServerAuthConfirmation: true,
+      reauthenticateFirst: async () => {},
+      verifyDeletePermissions: async () => {
+        if (clientFirestoreLocked) {
+          const status = await clientForCaller.inspectAuthenticatedAccountDeletionStatus();
+          if (!status.hasUnresolvedDeletion) {
+            throw new Error('permission-denied');
+          }
+        }
+      },
+      initServerDeletionRecord: async () => {
+        const started = await clientForCaller.startAccountDeletion();
+        clientFirestoreLocked = true; // Rules now block all client reads/writes
+        return {
+          operationId: started.record.operationId,
+          recoveryToken: started.recoveryToken,
+          record: started.record,
+        };
+      },
+      deleteCloudCollectionsAndProfile: async ({ operationId }) => {
+        if (operationId) {
+          await clientForCaller.executeServerCloudDataDeletion({ operationId });
+          return;
+        }
+        if (clientFirestoreLocked) {
+          throw new Error('permission-denied: client Firestore locked');
+        }
+      },
+      deleteStorageFiles: async ({ operationId }) => {
+        expect(operationId).toBeTruthy();
+      },
+      deleteAuthAccount: async ({ operationId, recoveryToken }) => {
+        h.authUsers.delete('u_lock_pipe');
+        const check = await clientForCaller.verifyAccountDeletionAuthStatus({
+          operationId: operationId!,
+          recoveryToken,
+        });
+        expect(check.verifiedDeleted).toBe(true);
+      },
+      clearLocalData: async ({ operationId, recoveryToken }) => {
+        const stateKey = getDeletionStateStorageKey('u_lock_pipe');
+        await clearAndVerifyAllLocalBrowserData({ preserveKey: stateKey });
+        const closed = await clientForCaller.finalizeAndCloseAccountDeletion({
+          operationId: operationId!,
+          recoveryToken,
+        });
+        expect(closed.closed).toBe(true);
+        clearAccountDeletionState('u_lock_pipe');
+      },
+      signOutAfterDelete: async () => {},
+    });
+
+    expect(finalState.status).toBe('completed');
+    expect(finalState.serverStatus).toBe('closed');
+    expect(h.profiles.has('u_lock_pipe')).toBe(false);
+    expect(h.cloudDeletedUids).toContain('u_lock_pipe');
+    expect(h.storageDeletedUids).toContain('u_lock_pipe');
+    expect(h.locks.size).toBe(0);
+  });
 });
