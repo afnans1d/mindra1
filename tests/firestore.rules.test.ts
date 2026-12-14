@@ -34,8 +34,13 @@ async function assertPermissionDenied(promise: Promise<unknown>): Promise<void> 
     (err as { message?: string } | null | undefined)?.message ?? err ?? ''
   ).toLowerCase();
 
-  // Must actually fail due to Firestore security rules (not invalid-argument / unavailable / internal errors)
-  expect(code === 'permission-denied' || msg.includes('permission_denied') || msg.includes('false for ')).toBe(true);
+  // Require an explicit permission-denied / permission_denied signal independently first;
+  // never let `false for ` act as a substitute for the denial code/status.
+  const hasPermissionDeniedSignal =
+    code === 'permission-denied' ||
+    msg.includes('permission-denied') ||
+    msg.includes('permission_denied');
+  expect(hasPermissionDeniedSignal).toBe(true);
   expect(msg).toContain('false for ');
   expect(msg).not.toContain('1000 expressions');
   expect(msg).not.toContain('maximum of 1000');
