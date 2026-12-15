@@ -1,12 +1,49 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+const FIREBASE_PUBLIC_ENV_KEYS = [
+  'VITE_FIREBASE_API_KEY',
+  'VITE_FIREBASE_AUTH_DOMAIN',
+  'VITE_FIREBASE_PROJECT_ID',
+  'VITE_FIREBASE_STORAGE_BUCKET',
+  'VITE_FIREBASE_MESSAGING_SENDER_ID',
+  'VITE_FIREBASE_APP_ID',
+  'VITE_FIREBASE_MEASUREMENT_ID',
+  'VITE_FIREBASE_FIRESTORE_DATABASE_ID',
+] as const;
+
+function buildFirebaseFallbackDefines(mode: string): Record<string, string> {
+  const rootDir = import.meta.dirname;
+  const loaded = loadEnv(mode, rootDir, 'VITE_');
+  const examplePath = path.resolve(rootDir, '.env.example');
+  let exampleEnv: Record<string, string> = {};
+  if (fs.existsSync(examplePath)) {
+    try {
+      exampleEnv = dotenv.parse(fs.readFileSync(examplePath, 'utf8'));
+    } catch {
+      exampleEnv = {};
+    }
+  }
+
+  const defines: Record<string, string> = {};
+  for (const key of FIREBASE_PUBLIC_ENV_KEYS) {
+    const activeVal = process.env[key] || loaded[key] || '';
+    if (!activeVal && exampleEnv[key]) {
+      defines[`import.meta.env.${key}`] = JSON.stringify(exampleEnv[key]);
+    }
+  }
+  return defines;
+}
+
+export default defineConfig(({ mode }) => {
+  const firebaseFallbackDefines = buildFirebaseFallbackDefines(mode);
   return {
+    define: firebaseFallbackDefines,
     plugins: [
       react(),
       tailwindcss(),
@@ -124,6 +161,9 @@ self.addEventListener('activate', (event) => {
 });
 `);
               return;
+            }
+            if (urlPath === '/' || urlPath === '/index.html' || urlPath === '/src/lib/firebase.ts') {
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
             }
             next();
           });
