@@ -137,6 +137,9 @@ export function toArabicErrorMessage(error: unknown): string {
     return 'الاتصال بالإنترنت غير متاح حاليًا. تحقّق من الشبكة ثم حاول مجددًا.';
   }
   if (raw.includes('Missing or insufficient permissions') || code.includes('permission-denied')) {
+    if (auth?.currentUser?.emailVerified) {
+      return 'رفضت قاعدة البيانات العملية لعدم تحديث الصلاحيات على خادم Firebase؛ يرجى نشر ملف firestore.rules المحدّث.';
+    }
     return 'لا تملك صلاحية تنفيذ هذه العملية أو لم يتم تأكيد البريد الإلكتروني بعد.';
   }
 

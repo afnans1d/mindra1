@@ -253,6 +253,16 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const localCalendarUpdatedAtRef = useRef<number>(0);
   const calendarSyncTimerRef = useRef<number | null>(null);
   const calendarLatestRef = useRef<CalendarPlannerStore>(EMPTY_CALENDAR_STORE);
+  const permissionRefreshUidRef = useRef<string | null>(null);
+
+  const triggerPermissionRefreshOnce = useCallback(
+    (targetUid: string) => {
+      if (!targetUid || permissionRefreshUidRef.current === targetUid) return;
+      permissionRefreshUidRef.current = targetUid;
+      void refreshSession();
+    },
+    [refreshSession]
+  );
 
   // Persist UID-scoped snapshots for instant non-empty reload while Firestore refreshes
   const persistSnapshot = useCallback(
@@ -367,7 +377,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               status: 'error',
               errorMessage: toArabicErrorMessage(err),
             }));
-            void refreshSession();
+            triggerPermissionRefreshOnce(uid);
             return;
           }
           setSyncStatus((prev) => ({
@@ -395,7 +405,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         inFlightFlushRef.current = null;
       }
     }
-  }, [refreshSession, uid]);
+  }, [triggerPermissionRefreshOnce, uid]);
 
   const reloadAll = useCallback(async () => {
     if (!uid) return;
@@ -465,7 +475,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (err) {
       if (activeUidRef.current !== uid) return;
       if (isPermissionDeniedError(err)) {
-        void refreshSession();
+        triggerPermissionRefreshOnce(uid);
       }
       const msg = toArabicErrorMessage(err);
       setError(msg);
@@ -479,7 +489,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setLoading(false);
       }
     }
-  }, [flushPendingQueue, persistSnapshot, refreshSession, uid]);
+  }, [flushPendingQueue, persistSnapshot, triggerPermissionRefreshOnce, uid]);
 
   // Real-time Firestore subscriptions across all user collections & synced app state
   useEffect(() => {
@@ -489,6 +499,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     if (!uid) {
+      permissionRefreshUidRef.current = null;
       inFlightBannerSavesRef.current = 0;
       inFlightCalendarSavesRef.current = 0;
       localCalendarUpdatedAtRef.current = 0;
@@ -562,7 +573,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const handleListenerError = (err: unknown) => {
       if (activeUidRef.current !== uid) return;
       if (isPermissionDeniedError(err)) {
-        void refreshSession();
+        triggerPermissionRefreshOnce(uid);
       }
       const msg = toArabicErrorMessage(err);
       setError(msg);
@@ -576,6 +587,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     const markLiveSynced = () => {
       if (activeUidRef.current !== uid) return;
+      permissionRefreshUidRef.current = null;
       setError(null);
       setSyncStatus((prev) => ({
         ...prev,
@@ -722,7 +734,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         calendarSyncTimerRef.current = null;
       }
     };
-  }, [flushPendingQueue, persistSnapshot, refreshSession, uid]);
+  }, [flushPendingQueue, persistSnapshot, triggerPermissionRefreshOnce, uid]);
 
   useEffect(() => {
     const handleBeforeDelete = () => {

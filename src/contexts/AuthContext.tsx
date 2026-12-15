@@ -111,6 +111,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const attemptedDeviceCheckUidRef = useRef<string | null>(null);
   const activeUidRef = useRef<string | null>(null);
   const isDeletingAccountRef = useRef(false);
+  const deviceStateRef = useRef(deviceVerification.state);
+  deviceStateRef.current = deviceVerification.state;
 
   const applyProfileVisualPrefs = useCallback(
     (userProfile: UserProfile) => {
@@ -293,9 +295,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         applyProfileVisualPrefs(userProfile);
 
         if (firebaseUser.emailVerified && hasFullAppAccess(firebaseUser, userProfile)) {
+          const keepOwnerAccessDuringRecheck =
+            hasDirectPrimaryOwnerAccess(firebaseUser) && deviceStateRef.current === 'error';
           await runDeviceVerification(
             firebaseUser.uid,
-            verifiedUidRef.current !== firebaseUser.uid
+            verifiedUidRef.current !== firebaseUser.uid && !keepOwnerAccessDuringRecheck
           );
         } else {
           verifiedUidRef.current = null;
