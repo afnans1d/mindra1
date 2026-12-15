@@ -96,7 +96,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
@@ -106,7 +106,7 @@ export default defineConfig(() => {
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
             const urlPath = req.url?.split('?')[0];
-            if (urlPath === '/sw.js') {
+            if (urlPath === '/sw.js' || urlPath === '/dev-sw.js') {
               res.statusCode = 200;
               res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
               res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
