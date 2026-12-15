@@ -117,6 +117,10 @@ export const AccountStatusPage: React.FC = () => {
       'Initial access verification requires an internet connection. Once verified, you can continue using the app normally.'
     );
   } else if (isApprovedAndLicensed && deviceState === 'error') {
+    const rawDevErr = (deviceVerification.errorMessage || '').toLowerCase();
+    const isPermissionIssue =
+      rawDevErr.includes('permission-denied') ||
+      rawDevErr.includes('missing or insufficient permissions');
     badgeLabel = t('تعذر التحقق', 'Verification Error');
     badgeStyle = {
       backgroundColor: 'var(--pastel-coral-bg)',
@@ -124,11 +128,18 @@ export const AccountStatusPage: React.FC = () => {
       borderColor: 'var(--pastel-coral-border)',
     };
     Icon = ShieldAlert;
-    title = t('تعذر التحقق من الوصول حاليًا', 'Unable to verify access');
-    description = t(
-      'حدث خطأ مؤقت أثناء التحقق من الوصول. يرجى المحاولة مرة أخرى بعد لحظات.',
-      'A temporary error occurred while verifying access. Please try again in a moment.'
-    );
+    title = isPermissionIssue
+      ? t('صلاحيات قاعدة البيانات تحتاج تحديثًا', 'Database permissions require update')
+      : t('تعذر التحقق من الوصول حاليًا', 'Unable to verify access');
+    description = isPermissionIssue
+      ? t(
+          'رفضت قاعدة البيانات تسجيل هذا المتصفح لأن قواعد Firestore المنشورة على المشروع ما زالت أقدم من التحديث الحالي. يرجى نشر ملف firestore.rules المحدّث ثم تحديث الحالة.',
+          'Firestore denied registering this browser because the deployed Firestore security rules on the project are older than this build. Deploy the updated firestore.rules and refresh status.'
+        )
+      : t(
+          'حدث خطأ مؤقت أثناء التحقق من الوصول. يرجى المحاولة مرة أخرى بعد لحظات.',
+          'A temporary error occurred while verifying access. Please try again in a moment.'
+        );
   } else if (accountStatus === 'rejected') {
     badgeLabel = t('غير مفعّل', 'Not Activated');
     badgeStyle = {

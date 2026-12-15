@@ -31,6 +31,7 @@ import {
   type DeviceVerificationResult,
 } from '../services/licenseDeviceService';
 import {
+  hasDirectPrimaryOwnerAccess,
   hasFullAppAccess,
   type UserPreferences,
   type UserProfile,
@@ -107,6 +108,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deviceCheckSeqRef = useRef(0);
   const inFlightDeviceCheckRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const verifiedUidRef = useRef<string | null>(null);
+  const attemptedDeviceCheckUidRef = useRef<string | null>(null);
   const activeUidRef = useRef<string | null>(null);
   const isDeletingAccountRef = useRef(false);
 
@@ -151,6 +153,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const task = (async () => {
       try {
+        attemptedDeviceCheckUidRef.current = uid;
         const result = await verifyOrRegisterDevice(uid);
         if (deviceCheckSeqRef.current !== seq || activeUidRef.current !== uid) {
           return;
@@ -174,6 +177,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearLocalSessionState = useCallback((preserveDeletionState = false) => {
     verifiedUidRef.current = null;
+    attemptedDeviceCheckUidRef.current = null;
     inFlightDeviceCheckRef.current = null;
     activeUidRef.current = null;
     setUser(null);
@@ -347,11 +351,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         applyProfileVisualPrefs(liveProfile);
 
         if (hasFullAppAccess(user, liveProfile)) {
-          if (verifiedUidRef.current !== user.uid) {
+          if (
+            verifiedUidRef.current !== user.uid &&
+            attemptedDeviceCheckUidRef.current !== user.uid
+          ) {
             void runDeviceVerification(user.uid, true);
           }
         } else {
           verifiedUidRef.current = null;
+          attemptedDeviceCheckUidRef.current = null;
           setDeviceVerification(createIdleDeviceResult());
         }
       },
@@ -406,6 +414,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const updated = await reloadCurrentUser(auth.currentUser);
       verifiedUidRef.current = null;
+      attemptedDeviceCheckUidRef.current = null;
       await hydrateUser(updated);
     } catch (error) {
       if (isDeletedOrInvalidAuthError(error)) {
@@ -561,12 +570,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [clearLocalSessionState, user]);
 
   const needsEmailVerification = Boolean(user && !user.emailVerified);
+  const isPrimaryOwnerVerified = hasDirectPrimaryOwnerAccess(user);
   const isApprovedAndLicensed = hasFullAppAccess(user, profile);
   const canAccessAppData = Boolean(
     user &&
       !needsEmailVerification &&
       isApprovedAndLicensed &&
-      deviceVerification.state === 'authorized'
+      (deviceVerification.state === 'authorized' ||
+        (isPrimaryOwnerVerified && deviceVerification.state === 'error'))
   );
 
   return (
