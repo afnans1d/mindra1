@@ -52,18 +52,22 @@ export async function fetchAllMonthlyGoals(uid: string): Promise<MonthlyGoal[]> 
 
 export function subscribeMonthlyGoals(
   uid: string,
-  onData: (goals: MonthlyGoal[]) => void,
+  onData: (goals: MonthlyGoal[], meta: { fromCache: boolean; hasPendingWrites: boolean }) => void,
   onError?: (error: unknown) => void
 ): () => void {
   if (!db) return () => {};
   const q = query(collection(db, 'users', uid, 'monthlyGoals'), where('userId', '==', uid));
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snap) => {
       const items = snap.docs
         .map((d) => mapMonthlyGoalDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' })))
         .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
-      onData(items);
+      onData(items, {
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      });
     },
     (error) => {
       onError?.(error);

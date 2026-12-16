@@ -1,12 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   Clock,
+  Loader2,
   LogOut,
   Moon,
   PauseCircle,
   RefreshCw,
   ShieldAlert,
   Sun,
+  Trash2,
   WifiOff,
   XCircle,
 } from 'lucide-react';
@@ -15,7 +19,21 @@ import { MindraWordmark } from '../components/common/MindraWordmark';
 import { useLocale } from '../contexts/LocaleContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
+import {
+  AccountDeletionStageError,
+  DELETION_STAGE_LABELS,
+  type DeletionStageKey,
+} from '../lib/accountDeletionState';
 import { toArabicErrorMessage } from '../lib/firestoreError';
+
+const STATUS_DELETION_STAGES: DeletionStageKey[] = [
+  'reauth',
+  'permissionCheck',
+  'firestore',
+  'storage',
+  'auth',
+  'localCleanup',
+];
 
 export const AccountStatusPage: React.FC = () => {
   const {
@@ -23,8 +41,12 @@ export const AccountStatusPage: React.FC = () => {
     profile,
     isApprovedAndLicensed,
     deviceVerification,
+    deletionState,
     refreshSession,
     savePreferences,
+    deleteAccount,
+    resumeAccountDeletion,
+    dismissPreMutationDeletionFailure,
     logout,
   } = useAuth();
   const { theme, toggleTheme } = useTheme();
@@ -32,7 +54,27 @@ export const AccountStatusPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
 
+  const [deleteOpen, setDeleteOpen] = useState(() => deletionState?.status === 'failed');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [needsPasswordReauth, setNeedsPasswordReauth] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (deletionState?.status === 'failed') {
+      setDeleteOpen(true);
+    }
+  }, [deletionState?.status]);
+
   const isDark = theme === 'dark';
+  const isPasswordProvider = user?.providerData.some((p) => p.providerId === 'password') ?? false;
+  const deleteKeyword = locale === 'en' ? 'DELETE' : 'حذف';
+  const hasFailedDeletionToResume = Boolean(deletionState && deletionState.status === 'failed');
+  const isDeleteConfirmed =
+    hasFailedDeletionToResume ||
+    deleteConfirmText.trim() === 'حذف' ||
+    deleteConfirmText.trim().toUpperCase() === 'DELETE';
 
   const handleToggleTheme = () => {
     const nextTheme = isDark ? 'light' : 'dark';
@@ -60,6 +102,49 @@ export const AccountStatusPage: React.FC = () => {
       setStatusError(toArabicErrorMessage(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!user || deleteBusy || !isDeleteConfirmed) return;
+    if ((isPasswordProvider || needsPasswordReauth) && isPasswordProvider && !deletePassword.trim()) {
+      setDeleteError(
+        t('أدخل كلمة المرور الحالية لتأكيد حذف الحساب.', 'Enter your current password to confirm.')
+      );
+      return;
+    }
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      if (hasFailedDeletionToResume) {
+        await resumeAccountDeletion(deletePassword.trim() || undefined);
+      } else {
+        await deleteAccount(deletePassword.trim() || undefined);
+      }
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setDeleteError(
+          t(
+            'تم إلغاء نافذة التأكيد. اضغط مرة أخرى لإتمام حذف الحساب.',
+            'Confirmation popup was closed. Tap again to finish deleting your account.'
+          )
+        );
+      } else if (code === 'auth/requires-recent-login' && isPasswordProvider) {
+        setNeedsPasswordReauth(true);
+        setDeleteError(
+          t(
+            'أدخل كلمة المرور الحالية لتأكيد هويتك ثم اضغط تأكيد الحذف.',
+            'Enter your current password to verify your identity, then confirm deletion.'
+          )
+        );
+      } else {
+        setDeleteError(toArabicErrorMessage(err));
+      }
+      setDeleteBusy(false);
     }
   };
 
@@ -128,13 +213,11 @@ export const AccountStatusPage: React.FC = () => {
       borderColor: 'var(--pastel-coral-border)',
     };
     Icon = ShieldAlert;
-    title = isPermissionIssue
-      ? t('صلاحيات قاعدة البيانات تحتاج تحديثًا', 'Database permissions require update')
-      : t('تعذر التحقق من الوصول حاليًا', 'Unable to verify access');
+    title = t('تعذر التحقق من الوصول حاليًا', 'Unable to verify access');
     description = isPermissionIssue
       ? t(
-          'رفضت قاعدة البيانات تسجيل هذا المتصفح لأن قواعد Firestore المنشورة على المشروع ما زالت أقدم من التحديث الحالي. يرجى نشر ملف firestore.rules المحدّث ثم تحديث الحالة.',
-          'Firestore denied registering this browser because the deployed Firestore security rules on the project are older than this build. Deploy the updated firestore.rules and refresh status.'
+          'تعذر التحقق من صلاحية الوصول حاليًا. يرجى تحديث الحالة أو تسجيل الخروج ثم إعادة المحاولة.',
+          'Unable to verify database access permissions right now. Please refresh status or sign out and try again.'
         )
       : t(
           'حدث خطأ مؤقت أثناء التحقق من الوصول. يرجى المحاولة مرة أخرى بعد لحظات.',
@@ -280,7 +363,7 @@ export const AccountStatusPage: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleRefresh()}
-              disabled={busy}
+              disabled={busy || deleteBusy}
               className="flex-1 inline-flex items-center justify-center gap-2 rounded-full mindra-gradient-bg px-5 py-3 text-sm font-semibold hover:opacity-90 active:scale-[0.98] transition disabled:opacity-60"
             >
               <RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
@@ -290,11 +373,166 @@ export const AccountStatusPage: React.FC = () => {
             <button
               type="button"
               onClick={() => void logout()}
-              className="inline-flex items-center justify-center gap-2 rounded-full ios-glass-subtle px-5 py-3 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-[0.98] transition"
+              disabled={deleteBusy}
+              className="inline-flex items-center justify-center gap-2 rounded-full ios-glass-subtle px-5 py-3 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-[0.98] transition disabled:opacity-60"
             >
               <LogOut className="h-4 w-4" />
               <span>{t('تسجيل الخروج', 'Sign Out')}</span>
             </button>
+          </div>
+
+          {/* Self-service account deletion available regardless of approval/license restriction */}
+          <div className="pt-2 border-t border-[var(--glass-border)] space-y-3">
+            <button
+              type="button"
+              onClick={() => setDeleteOpen((v) => !v)}
+              className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--status-danger)] hover:opacity-80 transition"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{t('حذف الحساب والبيانات نهائيًا', 'Permanently delete account & data')}</span>
+            </button>
+
+            {deleteOpen && (
+              <div className="rounded-2xl border border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)] p-4 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="h-4 w-4 text-[var(--status-danger)] shrink-0 mt-0.5" />
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                    {t(
+                      'يمكنك حذف حسابك وجميع بياناتك نهائيًا بعد تأكيد هويتك. لا يمكن التراجع عن هذه العملية.',
+                      'You can permanently delete your account and all data after verifying your identity. This action cannot be undone.'
+                    )}
+                  </p>
+                </div>
+
+                {deletionState && (deleteBusy || deletionState.status === 'failed') && (
+                  <ul className="space-y-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-3 text-xs">
+                    {STATUS_DELETION_STAGES.map((stageKey) => {
+                      const st = deletionState.stages[stageKey];
+                      const label = DELETION_STAGE_LABELS[stageKey][locale === 'en' ? 'en' : 'ar'];
+                      return (
+                        <li key={stageKey} className="flex items-center justify-between gap-2">
+                          <span className="text-[var(--text-primary)] font-medium">{label}</span>
+                          <span className="inline-flex items-center gap-1 shrink-0 font-semibold">
+                            {st === 'succeeded' && (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                            )}
+                            {st === 'failed' && (
+                              <XCircle className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                            )}
+                            {st === 'running' && (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
+                            )}
+                            {st === 'pending' && (
+                              <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                            )}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {!hasFailedDeletionToResume && (
+                  <div>
+                    <label
+                      htmlFor="status-confirm-delete-input"
+                      className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
+                    >
+                      {t(
+                        'اكتب كلمة «حذف» للتأكيد النهائي:',
+                        'Type "DELETE" to confirm permanently:'
+                      )}
+                    </label>
+                    <input
+                      id="status-confirm-delete-input"
+                      type="text"
+                      value={deleteConfirmText}
+                      onChange={(e) => {
+                        setDeleteConfirmText(e.target.value);
+                        if (deleteError) setDeleteError(null);
+                      }}
+                      placeholder={deleteKeyword}
+                      className="w-full sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm outline-none"
+                    />
+                  </div>
+                )}
+
+                {isPasswordProvider && (
+                  <div>
+                    <label
+                      htmlFor="status-confirm-delete-password"
+                      className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
+                    >
+                      {t('كلمة المرور الحالية:', 'Current password:')}
+                    </label>
+                    <input
+                      id="status-confirm-delete-password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={deletePassword}
+                      onChange={(e) => {
+                        setDeletePassword(e.target.value);
+                        if (deleteError) setDeleteError(null);
+                      }}
+                      placeholder="••••••••"
+                      className="w-full sm:w-56 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--bg-surface)] px-3.5 py-2 text-sm outline-none"
+                    />
+                  </div>
+                )}
+
+                {(deleteError || (hasFailedDeletionToResume && deletionState?.lastErrorMessage)) && (
+                  <p
+                    role="alert"
+                    className="rounded-xl bg-[var(--bg-surface)] border border-[var(--status-danger)]/35 px-3.5 py-2 text-xs font-semibold text-[var(--status-danger)]"
+                  >
+                    {deleteError ||
+                      (deletionState?.failedStage
+                        ? toArabicErrorMessage(
+                            new AccountDeletionStageError(
+                              deletionState.failedStage,
+                              deletionState.lastErrorCode || 'unknown',
+                              deletionState.lastErrorMessage || ''
+                            )
+                          )
+                        : deletionState?.lastErrorMessage)}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      deleteBusy ||
+                      !isDeleteConfirmed ||
+                      (isPasswordProvider && !deletePassword.trim())
+                    }
+                    onClick={() => void handleDeleteAccount()}
+                    className="touch-target rounded-full bg-[var(--status-danger)] px-4 py-2 text-xs font-semibold text-white disabled:opacity-45"
+                  >
+                    {deleteBusy
+                      ? t('جارٍ الحذف...', 'Deleting...')
+                      : hasFailedDeletionToResume
+                        ? t('استكمال حذف الحساب', 'Resume account deletion')
+                        : t('تأكيد حذف الحساب', 'Confirm account deletion')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleteBusy}
+                    onClick={() => {
+                      dismissPreMutationDeletionFailure();
+                      setDeleteOpen(false);
+                      setDeleteConfirmText('');
+                      setDeletePassword('');
+                      setNeedsPasswordReauth(false);
+                      setDeleteError(null);
+                    }}
+                    className="touch-target rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold"
+                  >
+                    {t('تراجع', 'Cancel')}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </section>
       </main>

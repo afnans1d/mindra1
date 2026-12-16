@@ -66,18 +66,23 @@ export async function fetchNotes(uid: string): Promise<JournalNote[]> {
 
 export function subscribeNotes(
   uid: string,
-  onData: (notes: JournalNote[]) => void,
+  onData: (notes: JournalNote[], meta: { fromCache: boolean; hasPendingWrites: boolean }) => void,
   onError?: (error: unknown) => void
 ): () => void {
   if (!db) return () => {};
   const q = query(collection(db, 'users', uid, 'notes'), where('userId', '==', uid));
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snap) => {
       onData(
         sortNotes(
           snap.docs.map((d) => mapNoteDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' })))
-        )
+        ),
+        {
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        }
       );
     },
     (error) => {
@@ -183,18 +188,23 @@ export async function fetchDailyMetrics(uid: string): Promise<DailyMetric[]> {
 
 export function subscribeDailyMetrics(
   uid: string,
-  onData: (metrics: DailyMetric[]) => void,
+  onData: (metrics: DailyMetric[], meta: { fromCache: boolean; hasPendingWrites: boolean }) => void,
   onError?: (error: unknown) => void
 ): () => void {
   if (!db) return () => {};
   const q = query(collection(db, 'users', uid, 'dailyMetrics'), where('userId', '==', uid));
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snap) => {
       onData(
         snap.docs.map((d) =>
           mapDailyMetricDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' }))
-        )
+        ),
+        {
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        }
       );
     },
     (error) => {

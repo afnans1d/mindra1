@@ -9,46 +9,17 @@ service firebase.storage {
         && request.auth.uid == userId;
     }
 
-    function hasDeletionLockTokenClaim() {
-      return ('accountDeletionPending' in request.auth.token)
-        && request.auth.token.accountDeletionPending == true;
-    }
-
-    function hasUidDeletionLock(userId) {
-      return firestore.exists(/databases/(default)/documents/accountDeletionLocks/$(('uid_' + userId)));
-    }
-
-    function hasEmailDeletionLock() {
-      return ('email' in request.auth.token)
-        && request.auth.token.email is string
-        && request.auth.token.email.size() > 0
-        && firestore.exists(
-          /databases/(default)/documents/accountDeletionLocks/$(
-            ('email_' + hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower())
-          )
-        );
-    }
-
-    function hasUnresolvedDeletionLock(userId) {
-      return hasDeletionLockTokenClaim()
-        || hasUidDeletionLock(userId)
-        || hasEmailDeletionLock();
-    }
-
     function isValidUserUpload() {
       return request.resource != null
         && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
     }
 
-    // Verified owner can read and delete inside /users/{userId} for resumable cleanup,
-    // while new uploads/updates are blocked whenever an unresolved deletion lock exists
-    // (UID lock, email lock, or Auth claim), including stale sessions on other devices.
+    // Verified owner can read, upload (<=5MB image), and delete inside their own /users/{userId} prefix.
+    // Zero reliance on Cloud Functions claims or (default) Firestore database lookups on Firebase Spark.
     match /users/{userId}/{allPaths=**} {
       allow read: if isSignedInVerifiedOwner(userId);
-      allow create, update: if isSignedInVerifiedOwner(userId)
-        && !hasUnresolvedDeletionLock(userId)
-        && isValidUserUpload();
+      allow create, update: if isSignedInVerifiedOwner(userId) && isValidUserUpload();
       allow delete: if isSignedInVerifiedOwner(userId);
     }
 

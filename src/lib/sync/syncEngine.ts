@@ -43,11 +43,18 @@ export function removeMutation(uid: string, id: string): PendingMutation[] {
   return next;
 }
 
+export function getPendingCount(uid: string | null): number {
+  return uid ? getPendingMutations(uid).length : 0;
+}
+
 export function createInitialSyncStatus(uid: string | null): SyncStatus {
-  const pendingCount = uid ? getPendingMutations(uid).length : 0;
-  const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const pendingCount = getPendingCount(uid);
+  const isOnline =
+    typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
+      ? navigator.onLine
+      : true;
   return {
-    status: !isOnline ? 'offline' : pendingCount > 0 ? 'idle' : 'synced',
+    status: !isOnline ? 'offline' : pendingCount > 0 ? 'idle' : uid ? 'syncing' : 'idle',
     pendingCount,
     lastSyncedAt: null,
     errorMessage: null,

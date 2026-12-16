@@ -78,24 +78,23 @@ export const MindraRoutes: React.FC = () => {
     !user &&
       deletionState &&
       deletionState.status !== 'completed' &&
-      deletionState.serverStatus !== 'closed' &&
       deletionState.stages.auth === 'running' &&
       deletionState.stages.localCleanup !== 'succeeded'
   );
   const hasInterruptedDeletionRecovery = Boolean(
     deletionState &&
       deletionState.status !== 'completed' &&
-      deletionState.serverStatus !== 'closed' &&
       ((user &&
-        (deletionState.stages.firestore === 'succeeded' ||
+        (deletionState.stages.permissionCheck === 'succeeded' ||
+          deletionState.stages.firestore === 'succeeded' ||
           deletionState.stages.auth === 'running' ||
           deletionState.stages.auth === 'succeeded' ||
-          deletionState.serverStatus === 'auth_verified_deleted')) ||
+          deletionState.cloudLockStatus === 'cloud_deleted')) ||
         (!user &&
           deletionState.stages.localCleanup !== 'succeeded' &&
           (deletionState.stages.auth === 'succeeded' ||
             deletionState.stages.auth === 'running' ||
-            deletionState.serverStatus === 'auth_verified_deleted')))
+            deletionState.cloudLockStatus === 'cloud_deleted')))
   );
 
   const handleResumeDeletion = async (confirmManualLocalCleanup = false) => {
@@ -169,12 +168,12 @@ export const MindraRoutes: React.FC = () => {
               <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
                 {isSignedOutIndeterminateAuth
                   ? t(
-                      'توقفت عملية حذف الحساب أثناء حذف حساب المصادقة (Firebase Auth) وأصبحت الجلسة غير مسجّلة الدخول. لا يفترض التطبيق نجاح الحذف أو فشله تلقائيًا؛ يمكنك التحقق بكلمة المرور أو تأكيد تنظيف بيانات المتصفح بعد التحقق من حالة الحساب.',
-                      'Account deletion was interrupted during Firebase Auth removal while signed out. The app will not guess whether Auth deletion succeeded or failed; verify with your password or confirm local browser cleanup after verifying account status.'
+                      'توقفت عملية حذف الحساب أثناء حذف حساب المصادقة (Firebase Auth) وأصبحت الجلسة غير مسجّلة الدخول. دون خادم إداري لا يستطيع التطبيق الجزم تلقائيًا باكتمال حذف Auth؛ أدخل كلمة المرور للتحقق من الحالة أو أكّد تنظيف بيانات المتصفح المحلية.',
+                      'Account deletion was interrupted during Firebase Auth removal while signed out. Without an admin server, the app cannot automatically verify Auth deletion status; enter your password to probe account status or confirm local browser cleanup.'
                     )
                   : t(
-                      'توقفت عملية حذف الحساب في مرحلة متأخرة قبل اكتمال التنظيف النهائي. يمكنك استكمال الحذف من المرحلة المتوقفة بأمان دون إعادة إنشاء الحساب.',
-                      'Account deletion stopped mid-process before final cleanup finished. You can safely resume from the failed stage without recreating the account.'
+                      'تم تفعيل قفل حذف الحساب وإيقاف أي تعديلات جديدة عبر جميع الأجهزة لحين استكمال الحذف. يمكنك متابعة استكمال الحذف من المرحلة المتوقفة بأمان.',
+                      'The account deletion lock is active across devices, preventing any new writes until removal completes. You can safely resume from the stopped stage.'
                     )}
               </p>
             </div>
@@ -272,9 +271,7 @@ export const MindraRoutes: React.FC = () => {
           )}
 
           <div className="flex flex-col sm:flex-row gap-3 pt-1">
-            {(!isSignedOutIndeterminateAuth ||
-              Boolean(resumePassword.trim()) ||
-              Boolean(deletionState.operationId)) && (
+            {(!isSignedOutIndeterminateAuth || Boolean(resumePassword.trim())) && (
               <button
                 type="button"
                 disabled={resumeBusy}

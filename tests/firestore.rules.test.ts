@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import {
   assertFails,
   assertSucceeds,
@@ -22,10 +21,6 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MINDRA_FIRESTORE_DATABASE_ID } from '../src/lib/firebase';
 import { createNamedEmulatorHarness, type NamedEmulatorHarness } from './emulatorHelpers';
-
-function sha256LowerHex(value: string): string {
-  return crypto.createHash('sha256').update(value.toLowerCase(), 'utf8').digest('hex');
-}
 
 async function assertPermissionDenied(promise: Promise<unknown>): Promise<void> {
   const err = await assertFails(promise);
@@ -1255,40 +1250,27 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
   });
 
-  it('9. Server-managed accountDeletionRecords & accountDeletionLocks deny client writes/tampering and block cross-device /users create', async () => {
-    const emailHash = sha256LowerHex('locked@example.com');
+  it('9. UID-scoped users/{uid}/accountDeletion/state enforces schema, monotonic state, lock immutability while /users/{uid} exists, and cross-user isolation', async () => {
     await harness.withSecurityRulesDisabled(async (db) => {
-      await setDoc(doc(db, 'accountDeletionRecords', 'del_u_orig_1'), {
-        operationId: 'del_u_orig_1',
+      await setDoc(doc(db, 'users', 'u_orig'), {
         uid: 'u_orig',
+        displayName: 'Orig User',
         email: 'locked@example.com',
-        emailHash,
-        status: 'in_progress',
-        startedAt: '2026-12-12T00:00:00.000Z',
-        updatedAt: '2026-12-12T00:00:00.000Z',
-      });
-      await setDoc(doc(db, 'accountDeletionLocks', 'uid_u_orig'), {
-        lockType: 'uid',
-        activeOperationId: 'del_u_orig_1',
-        uid: 'u_orig',
-        emailHash,
-        updatedAt: '2026-12-12T00:00:00.000Z',
-      });
-      await setDoc(doc(db, 'accountDeletionLocks', `email_${emailHash}`), {
-        lockType: 'email',
-        activeOperationId: 'del_u_orig_1',
-        uid: 'u_orig',
-        emailHash,
-        updatedAt: '2026-12-12T00:00:00.000Z',
+        photoURL: '',
+        preferences: DEFAULT_PREFS,
+        accountStatus: 'rejected',
+        licenseType: 'none',
+        licenseStatus: 'inactive',
+        reviewedAt: Timestamp.fromMillis(1700000000000),
+        reviewedBy: 'afnanva59@gmail.com',
+        reviewNote: 'Rejected',
+        createdAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
       });
     });
 
     const origDb = harness.authenticatedFirestore('u_orig', {
       email: 'locked@example.com',
-      email_verified: true,
-    });
-    const deviceBGoogleDb = harness.authenticatedFirestore('u_device_b_new', {
-      email: 'Locked@Example.com',
       email_verified: true,
     });
     const otherDb = harness.authenticatedFirestore('u_other', {
@@ -1300,66 +1282,116 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
       email_verified: true,
     });
 
-    // Owner and Admin can get single record by ID; unrelated user cannot; listing/creating/updating/deleting forbidden for ALL clients
-    await assertSucceeds(getDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1')));
-    await assertSucceeds(getDoc(doc(adminDb, 'accountDeletionRecords', 'del_u_orig_1')));
-    await assertPermissionDenied(getDoc(doc(otherDb, 'accountDeletionRecords', 'del_u_orig_1')));
-    await assertPermissionDenied(getDocs(collection(origDb, 'accountDeletionRecords')));
+    const lockRef = doc(origDb, 'users', 'u_orig', 'accountDeletion', 'state');
+
+    // Cross-user, Admin, wrong docId, forged lockActive=false, or initial cloud_deleted must all be denied
     await assertPermissionDenied(
-      setDoc(doc(origDb, 'accountDeletionRecords', 'forged_op'), {
-        operationId: 'forged_op',
+      setDoc(doc(otherDb, 'users', 'u_orig', 'accountDeletion', 'state'), {
         uid: 'u_orig',
-        status: 'closed',
-      })
-    );
-    await assertPermissionDenied(
-      updateDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1'), {
-        status: 'closed',
-      })
-    );
-    await assertPermissionDenied(deleteDoc(doc(origDb, 'accountDeletionRecords', 'del_u_orig_1')));
-
-    // Locks and pre-auth rate-limit buckets are completely unreadable & unwritable by clients
-    await assertPermissionDenied(getDoc(doc(origDb, 'accountDeletionLocks', `email_${emailHash}`)));
-    await assertPermissionDenied(getDocs(collection(origDb, 'accountDeletionLocks')));
-    await assertPermissionDenied(deleteDoc(doc(origDb, 'accountDeletionLocks', `email_${emailHash}`)));
-    await assertPermissionDenied(
-      setDoc(doc(otherDb, 'accountDeletionLocks', 'uid_u_other'), { activeOperationId: 'x' })
-    );
-    await assertPermissionDenied(getDoc(doc(otherDb, 'preAuthRateLimits', 'caller_test')));
-    await assertPermissionDenied(
-      setDoc(doc(otherDb, 'preAuthRateLimits', 'caller_test'), { hits: [] })
-    );
-
-    // Brand-new UID signing in with the locked email (Device B Google) CANNOT create /users profile
-    await assertPermissionDenied(
-      setDoc(doc(deviceBGoogleDb, 'users', 'u_device_b_new'), {
-        uid: 'u_device_b_new',
-        displayName: 'Device B User',
-        email: 'Locked@Example.com',
-        photoURL: '',
-        preferences: DEFAULT_PREFS,
-        accountStatus: 'pending',
-        licenseType: 'none',
-        licenseStatus: 'inactive',
-        reviewedAt: null,
-        reviewedBy: '',
-        reviewNote: '',
-        createdAt: serverTimestamp(),
+        status: 'in_progress',
+        lockActive: true,
+        phase: 'reauth',
+        startedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       })
     );
+    await assertPermissionDenied(
+      setDoc(doc(adminDb, 'users', 'u_orig', 'accountDeletion', 'state'), {
+        uid: 'u_orig',
+        status: 'in_progress',
+        lockActive: true,
+        phase: 'reauth',
+        startedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertPermissionDenied(
+      setDoc(doc(origDb, 'users', 'u_orig', 'accountDeletion', 'wrong_id'), {
+        uid: 'u_orig',
+        status: 'in_progress',
+        lockActive: true,
+        phase: 'reauth',
+        startedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertPermissionDenied(
+      setDoc(lockRef, {
+        uid: 'u_orig',
+        status: 'in_progress',
+        lockActive: false,
+        phase: 'reauth',
+        startedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertPermissionDenied(
+      setDoc(lockRef, {
+        uid: 'u_orig',
+        status: 'cloud_deleted',
+        lockActive: true,
+        phase: 'auth',
+        startedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Verified owner (even rejected!) can create their own lock at users/{uid}/accountDeletion/state
+    await assertSucceeds(
+      setDoc(lockRef, {
+        uid: 'u_orig',
+        status: 'in_progress',
+        lockActive: true,
+        phase: 'firestore',
+        failedStage: null,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        startedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Owner can read own lock; other user & Admin cannot read or list it
+    await assertSucceeds(getDoc(lockRef));
+    await assertPermissionDenied(getDoc(doc(otherDb, 'users', 'u_orig', 'accountDeletion', 'state')));
+    await assertPermissionDenied(getDoc(doc(adminDb, 'users', 'u_orig', 'accountDeletion', 'state')));
+    await assertPermissionDenied(getDocs(collection(origDb, 'users', 'u_orig', 'accountDeletion')));
+
+    // Cannot remove or disable lock while /users/{uid} still exists
+    await assertPermissionDenied(deleteDoc(lockRef));
+    await assertPermissionDenied(
+      updateDoc(lockRef, {
+        lockActive: false,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Can advance monotonically to cloud_deleted, and cannot revert back to in_progress
+    await assertSucceeds(
+      updateDoc(lockRef, {
+        status: 'cloud_deleted',
+        phase: 'auth',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertPermissionDenied(
+      updateDoc(lockRef, {
+        status: 'in_progress',
+        phase: 'firestore',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // After /users/{uid} is deleted, owner can clean up the lock document
+    await assertSucceeds(deleteDoc(doc(origDb, 'users', 'u_orig')));
+    await assertSucceeds(deleteDoc(lockRef));
   });
 
-  it('10. Unresolved UID, Email, and token-claim deletion locks block ALL client get/list/create/update/delete across all 8 collections & cross-device sessions', async () => {
-    const emailHash = sha256LowerHex('deleting@example.com');
-    const secondUidEmailHash = sha256LowerHex('sharedlocked@example.com');
-
+  it('10. Active UID deletion lock blocks ALL new writes/updates across user & all 7 subcollections while letting verified owner (including restricted) drain & delete them', async () => {
     await harness.withSecurityRulesDisabled(async (db) => {
-      for (const [uid, email] of [
-        ['u_deleting', 'deleting@example.com'],
-        ['u_second_uid', 'SharedLocked@Example.com'],
-        ['u_claim_only', 'claimonly@example.com'],
+      for (const [uid, email, accountStatus, licenseType, licenseStatus] of [
+        ['u_deleting', 'deleting@example.com', 'approved', 'lifetime', 'active'],
+        ['u_rej_del', 'rejdel@example.com', 'rejected', 'none', 'inactive'],
       ] as const) {
         await setDoc(doc(db, 'users', uid), {
           uid,
@@ -1367,14 +1399,24 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           email,
           photoURL: '',
           preferences: DEFAULT_PREFS,
-          accountStatus: 'approved',
-          licenseType: 'lifetime',
-          licenseStatus: 'active',
-          maxDevices: 2,
+          accountStatus,
+          licenseType,
+          licenseStatus,
           reviewedAt: Timestamp.fromMillis(1700000000000),
           reviewedBy: 'afnanva59@gmail.com',
-          reviewNote: 'Active',
+          reviewNote: '',
           createdAt: Timestamp.fromMillis(1700000000000),
+          updatedAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'accountDeletion', 'state'), {
+          uid,
+          status: 'in_progress',
+          lockActive: true,
+          phase: 'firestore',
+          failedStage: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          startedAt: Timestamp.fromMillis(1700000000000),
           updatedAt: Timestamp.fromMillis(1700000000000),
         });
         await setDoc(doc(db, 'users', uid, 'devices', 'slot_1'), {
@@ -1448,58 +1490,27 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: Timestamp.fromMillis(1700000000000),
         });
       }
-
-      // Lock 1: UID-only lock for u_deleting
-      await setDoc(doc(db, 'accountDeletionLocks', 'uid_u_deleting'), {
-        lockType: 'uid',
-        activeOperationId: 'del_op_uid_1',
-        uid: 'u_deleting',
-        emailHash,
-        updatedAt: '2026-12-14T00:00:00.000Z',
-      });
-      // Lock 2: Email-only lock matching u_second_uid (case-insensitive)
-      await setDoc(doc(db, 'accountDeletionLocks', `email_${secondUidEmailHash}`), {
-        lockType: 'email',
-        activeOperationId: 'del_op_email_1',
-        uid: 'u_orig_deleted',
-        emailHash: secondUidEmailHash,
-        updatedAt: '2026-12-14T00:00:00.000Z',
-      });
     });
 
-    const uidLockedDb = harness.authenticatedFirestore('u_deleting', {
+    const deletingDb = harness.authenticatedFirestore('u_deleting', {
       email: 'deleting@example.com',
       email_verified: true,
     });
-    const emailLockedSecondDeviceDb = harness.authenticatedFirestore('u_second_uid', {
-      email: 'sharedlocked@example.com',
+    const rejDeletingDb = harness.authenticatedFirestore('u_rej_del', {
+      email: 'rejdel@example.com',
       email_verified: true,
-    });
-    const claimLockedDb = harness.authenticatedFirestore('u_claim_only', {
-      email: 'claimonly@example.com',
-      email_verified: true,
-      accountDeletionPending: true,
     });
 
     for (const [uid, clientDb] of [
-      ['u_deleting', uidLockedDb],
-      ['u_second_uid', emailLockedSecondDeviceDb],
-      ['u_claim_only', claimLockedDb],
+      ['u_deleting', deletingDb],
+      ['u_rej_del', rejDeletingDb],
     ] as const) {
-      // 1) /users/{uid}: get, update, delete ALL blocked
-      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid)));
+      // ALL new creates and updates across /users/{uid} and all 7 subcollections are strictly denied while locked
       await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid), {
           displayName: 'Tampered Mid-Deletion',
           updatedAt: serverTimestamp(),
         })
-      );
-      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid)));
-
-      // 2) /devices: get, list (getDocs), create, update, delete ALL blocked
-      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
-      await assertPermissionDenied(
-        getDocs(query(collection(clientDb, 'users', uid, 'devices'), where('userId', '==', uid)))
       );
       await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'devices', 'slot_device_b'), {
@@ -1517,13 +1528,6 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           label: 'Updated While Locked',
           lastSeenAt: serverTimestamp(),
         })
-      );
-      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'devices', 'slot_1')));
-
-      // 3) /appState: get, list, create, update, delete ALL blocked
-      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner')));
-      await assertPermissionDenied(
-        getDocs(query(collection(clientDb, 'users', uid, 'appState'), where('userId', '==', uid)))
       );
       await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'appState', 'calendarPlanner'), {
@@ -1548,13 +1552,6 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'appState', 'heroBanner')));
-
-      // 4) /habits: get, list, create, update, delete ALL blocked
-      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock')));
-      await assertPermissionDenied(
-        getDocs(query(collection(clientDb, 'users', uid, 'habits'), where('userId', '==', uid)))
-      );
       await assertPermissionDenied(
         setDoc(doc(clientDb, 'users', uid, 'habits', 'h_new'), {
           userId: uid,
@@ -1578,47 +1575,9 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'habits', 'h_lock')));
-
-      // 5) /habitEntries: get, list, create, update, delete ALL blocked
-      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10')));
-      await assertPermissionDenied(
-        getDocs(
-          query(collection(clientDb, 'users', uid, 'habitEntries'), where('userId', '==', uid))
-        )
-      );
-      await assertPermissionDenied(
-        setDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-11'), {
-          userId: uid,
-          habitId: 'h_lock',
-          dateKey: '2026-12-11',
-          status: 'done',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
       await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10'), {
           status: 'skipped',
-          updatedAt: serverTimestamp(),
-        })
-      );
-      await assertPermissionDenied(
-        deleteDoc(doc(clientDb, 'users', uid, 'habitEntries', 'h_lock_2026-12-10'))
-      );
-
-      // 6) /notes: get, list, create, update, delete ALL blocked
-      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock')));
-      await assertPermissionDenied(
-        getDocs(query(collection(clientDb, 'users', uid, 'notes'), where('userId', '==', uid)))
-      );
-      await assertPermissionDenied(
-        setDoc(doc(clientDb, 'users', uid, 'notes', 'n_new'), {
-          userId: uid,
-          title: 'New',
-          content: 'Blocked',
-          dateKey: '2026-12-11',
-          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         })
       );
@@ -1630,50 +1589,11 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'notes', 'n_lock')));
-
-      // 7) /dailyMetrics: get, list, create, update, delete ALL blocked
-      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10')));
-      await assertPermissionDenied(
-        getDocs(
-          query(collection(clientDb, 'users', uid, 'dailyMetrics'), where('userId', '==', uid))
-        )
-      );
-      await assertPermissionDenied(
-        setDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-11'), {
-          userId: uid,
-          dateKey: '2026-12-11',
-          mood: 'calm',
-          gratitudeItems: [],
-          moments: [],
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
       await assertPermissionDenied(
         updateDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10'), {
           mood: 'grateful',
           gratitudeItems: [],
           moments: [],
-          updatedAt: serverTimestamp(),
-        })
-      );
-      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'dailyMetrics', '2026-12-10')));
-
-      // 8) /monthlyGoals: get, list, create, update, delete ALL blocked
-      await assertPermissionDenied(getDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock')));
-      await assertPermissionDenied(
-        getDocs(
-          query(collection(clientDb, 'users', uid, 'monthlyGoals'), where('userId', '==', uid))
-        )
-      );
-      await assertPermissionDenied(
-        setDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_new'), {
-          userId: uid,
-          title: 'Goal New',
-          monthKey: '2026-12',
-          completed: false,
-          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         })
       );
@@ -1683,21 +1603,30 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           updatedAt: serverTimestamp(),
         })
       );
-      await assertPermissionDenied(deleteDoc(doc(clientDb, 'users', uid, 'monthlyGoals', 'g_lock')));
-    }
 
-    // Even AFTER server Admin SDK deletes /users/u_deleting while lock remains active, client STILL cannot access/delete remaining subcollections or devices
-    await harness.withSecurityRulesDisabled(async (db) => {
-      await deleteDoc(doc(db, 'users', 'u_deleting'));
-    });
-    await assertPermissionDenied(getDoc(doc(uidLockedDb, 'users', 'u_deleting', 'devices', 'slot_1')));
-    await assertPermissionDenied(
-      getDocs(query(collection(uidLockedDb, 'users', 'u_deleting', 'devices'), where('userId', '==', 'u_deleting')))
-    );
-    await assertPermissionDenied(deleteDoc(doc(uidLockedDb, 'users', 'u_deleting', 'devices', 'slot_1')));
-    await assertPermissionDenied(getDoc(doc(uidLockedDb, 'users', 'u_deleting', 'notes', 'n_lock')));
-    await assertPermissionDenied(deleteDoc(doc(uidLockedDb, 'users', 'u_deleting', 'habits', 'h_lock')));
-    await assertPermissionDenied(getDoc(doc(uidLockedDb, 'users', 'u_deleting', 'appState', 'heroBanner')));
+      // Verified owner (including rejected!) CAN query with userId filter & delete all 7 subcollections + /users/{uid} + lock doc
+      const subs = [
+        'devices',
+        'appState',
+        'habits',
+        'habitEntries',
+        'notes',
+        'dailyMetrics',
+        'monthlyGoals',
+      ] as const;
+      for (const subName of subs) {
+        const snap = await assertSucceeds(
+          getDocs(query(collection(clientDb, 'users', uid, subName), where('userId', '==', uid)))
+        );
+        expect(snap.size).toBe(1);
+        const batch = writeBatch(clientDb);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await assertSucceeds(batch.commit());
+      }
+
+      await assertSucceeds(deleteDoc(doc(clientDb, 'users', uid)));
+      await assertSucceeds(deleteDoc(doc(clientDb, 'users', uid, 'accountDeletion', 'state')));
+    }
   });
 
   it('11. Deletion locks isolate other users & immutable adminReviewLogs cleanly, enforce Admin self-lock, and restore normal access when cleared', async () => {
@@ -1711,7 +1640,6 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         accountStatus: 'approved',
         licenseType: 'lifetime',
         licenseStatus: 'active',
-        maxDevices: 2,
         reviewedAt: Timestamp.fromMillis(1700000000000),
         reviewedBy: 'afnanva59@gmail.com',
         reviewNote: '',
@@ -1735,7 +1663,6 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         accountStatus: 'pending',
         licenseType: 'none',
         licenseStatus: 'inactive',
-        maxDevices: 2,
         reviewedAt: null,
         reviewedBy: '',
         reviewNote: '',
@@ -1750,13 +1677,14 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         createdAt: Timestamp.fromMillis(1700000000000),
         updatedAt: Timestamp.fromMillis(1700000000000),
       });
-      // Unrelated user has an active lock
-      await setDoc(doc(db, 'accountDeletionLocks', 'uid_u_locked_other'), {
-        lockType: 'uid',
-        activeOperationId: 'del_other',
+      // Unrelated user has an active UID-scoped deletion lock
+      await setDoc(doc(db, 'users', 'u_locked_other', 'accountDeletion', 'state'), {
         uid: 'u_locked_other',
-        emailHash: sha256LowerHex('lockedother@example.com'),
-        updatedAt: '2026-12-14T00:00:00.000Z',
+        status: 'in_progress',
+        lockActive: true,
+        phase: 'firestore',
+        startedAt: Timestamp.fromMillis(1700000000000),
+        updatedAt: Timestamp.fromMillis(1700000000000),
       });
     });
 
@@ -1791,24 +1719,31 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
     );
     await assertSucceeds(getDocs(collection(adminDb, 'adminReviewLogs')));
 
-    // When primary owner afnanva59@gmail.com has a deletion lock, their own data AND Admin access are blocked
-    await harness.withSecurityRulesDisabled(async (db) => {
-      await setDoc(doc(db, 'accountDeletionLocks', 'uid_u_admin'), {
-        lockType: 'uid',
-        activeOperationId: 'del_admin_1',
+    // When primary owner afnanva59@gmail.com creates their own deletion lock, new writes & Admin queries are blocked
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'users', 'u_admin', 'accountDeletion', 'state'), {
         uid: 'u_admin',
-        emailHash: sha256LowerHex('afnanva59@gmail.com'),
-        updatedAt: '2026-12-14T00:00:00.000Z',
-      });
-    });
-    await assertPermissionDenied(getDoc(doc(adminDb, 'users', 'u_admin')));
-    await assertPermissionDenied(getDoc(doc(adminDb, 'users', 'u_admin', 'notes', 'n_admin')));
+        status: 'in_progress',
+        lockActive: true,
+        phase: 'firestore',
+        startedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertPermissionDenied(
+      updateDoc(doc(adminDb, 'users', 'u_admin', 'notes', 'n_admin'), {
+        title: 'Blocked',
+        content: 'Blocked',
+        dateKey: '2026-12-10',
+        updatedAt: serverTimestamp(),
+      })
+    );
     await assertPermissionDenied(getDocs(query(collection(adminDb, 'users'), limit(100))));
     await assertPermissionDenied(getDocs(collection(adminDb, 'adminReviewLogs')));
 
-    // Removing the lock cleanly restores access
+    // Removing the lock cleanly restores Admin access
     await harness.withSecurityRulesDisabled(async (db) => {
-      await deleteDoc(doc(db, 'accountDeletionLocks', 'uid_u_admin'));
+      await deleteDoc(doc(db, 'users', 'u_admin', 'accountDeletion', 'state'));
     });
     await assertSucceeds(getDoc(doc(adminDb, 'users', 'u_admin')));
     await assertSucceeds(getDoc(doc(adminDb, 'users', 'u_admin', 'notes', 'n_admin')));

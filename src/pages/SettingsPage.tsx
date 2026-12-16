@@ -56,6 +56,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
     savePreferences,
     deleteAccount,
     resumeAccountDeletion,
+    dismissPreMutationDeletionFailure,
     logout,
   } = useAuth();
   const { syncStatus, flushPendingQueue, reloadAll } = useMindraData();
@@ -263,13 +264,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
 
           <div
             className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold self-start sm:self-center shrink-0 ${
-              syncStatus.status === 'offline'
-                ? 'bg-[var(--status-warning-soft)] text-[var(--status-warning)]'
-                : 'bg-[var(--status-success-soft)] text-[var(--status-success)]'
+              syncStatus.status === 'error'
+                ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)]'
+                : syncStatus.status === 'offline' || syncStatus.pendingCount > 0
+                  ? 'bg-[var(--status-warning-soft)] text-[var(--status-warning)]'
+                  : syncStatus.status === 'syncing'
+                    ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+                    : 'bg-[var(--status-success-soft)] text-[var(--status-success)]'
             }`}
           >
             {syncStatus.status === 'offline' ? (
               <CloudOff className="h-3.5 w-3.5" />
+            ) : syncStatus.status === 'syncing' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : syncStatus.status === 'error' ? (
+              <AlertTriangle className="h-3.5 w-3.5" />
             ) : (
               <Wifi className="h-3.5 w-3.5" />
             )}
@@ -280,10 +289,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
                   ? t('جارٍ المزامنة الآن...', 'Syncing now...')
                   : syncStatus.status === 'offline'
                     ? t('غير متصل — الحفظ محلي مؤقتًا', 'Offline — saved locally for now')
-                    : t(
-                        `بانتظار مزامنة ${syncStatus.pendingCount} تعديلات`,
-                        `${syncStatus.pendingCount} changes waiting to sync`
-                      )}
+                    : syncStatus.status === 'error'
+                      ? t('تعذر إتمام المزامنة — اضغط مزامنة الآن', 'Sync issue — tap Sync now')
+                      : t(
+                          `بانتظار مزامنة ${syncStatus.pendingCount} تعديلات`,
+                          `${syncStatus.pendingCount} changes waiting to sync`
+                        )}
             </span>
           </div>
         </div>
@@ -603,13 +614,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
                 </div>
               )}
 
-              {needsPasswordReauth && isPasswordProvider && (
+              {(isPasswordProvider || needsPasswordReauth) && isPasswordProvider && (
                 <div>
                   <label
                     htmlFor="confirm-delete-password"
                     className="block text-xs font-semibold text-[var(--text-primary)] mb-1"
                   >
-                    {t('كلمة المرور الحالية:', 'Current password:')}
+                    {t('كلمة المرور الحالية لتأكيد الهوية:', 'Current password to verify identity:')}
                   </label>
                   <input
                     id="confirm-delete-password"
@@ -666,6 +677,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onShowGuide }) => {
                 type="button"
                 disabled={deleteBusy}
                 onClick={() => {
+                  dismissPreMutationDeletionFailure();
                   setDeleteStepOpen(false);
                   setDeleteConfirmText('');
                   setDeletePassword('');

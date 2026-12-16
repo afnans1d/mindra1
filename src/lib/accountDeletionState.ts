@@ -16,20 +16,15 @@ export interface DeletionStageLogEntry {
   errorMessage?: string;
 }
 
-export type ServerDeletionRecordStatus =
-  | 'in_progress'
-  | 'failed'
-  | 'auth_verified_deleted'
-  | 'closed';
+export type CloudDeletionLockStatus = 'in_progress' | 'failed' | 'cloud_deleted';
 
 export interface AccountDeletionState {
   uid: string;
   email: string;
   status: 'in_progress' | 'failed' | 'completed';
-  operationId?: string;
-  recoveryToken?: string;
-  serverStatus?: ServerDeletionRecordStatus;
-  authVerificationSource?: 'admin_sdk' | null;
+  lockPath?: string;
+  cloudLockStatus?: CloudDeletionLockStatus;
+  authVerificationSource?: 'client_sdk' | null;
   startedAt: string;
   updatedAt: string;
   failedStage: DeletionStageKey | null;
@@ -47,16 +42,16 @@ export const DELETION_STAGE_LABELS: Record<DeletionStageKey, { ar: string; en: s
     en: 'Identity verification & re-authentication',
   },
   permissionCheck: {
-    ar: 'التحقق من صلاحيات حذف الحساب',
-    en: 'Account deletion permission verification',
+    ar: 'تفعيل قفل الحذف والتحقق من الملكية',
+    en: 'Deletion lock & ownership verification',
   },
   firestore: {
     ar: 'حذف بيانات Firestore السحابية',
     en: 'Cloud Firestore data deletion',
   },
   storage: {
-    ar: 'حذف ملفات Firebase Storage',
-    en: 'Firebase Storage files deletion',
+    ar: 'فحص وحذف ملفات Storage',
+    en: 'Storage cleanup check',
   },
   auth: {
     ar: 'حذف حساب المصادقة (Firebase Auth)',
@@ -95,6 +90,10 @@ export function getDeletionStateStorageKey(uid: string): string {
   return `${DELETION_STATE_PREFIX}${uid}`;
 }
 
+export function getAccountDeletionLockDocPath(uid: string): string {
+  return `users/${uid}/accountDeletion/state`;
+}
+
 export function createInitialAccountDeletionState(
   uid: string,
   email: string
@@ -104,6 +103,7 @@ export function createInitialAccountDeletionState(
     uid,
     email,
     status: 'in_progress',
+    lockPath: getAccountDeletionLockDocPath(uid),
     authVerificationSource: null,
     startedAt: now,
     updatedAt: now,
@@ -122,60 +122,58 @@ export function createInitialAccountDeletionState(
   };
 }
 
-export interface ServerDeletionMirrorInput {
-  operationId: string;
+export interface CloudDeletionLockMirrorInput {
   uid: string;
-  email: string;
-  status: ServerDeletionRecordStatus;
-  stages: Record<DeletionStageKey, DeletionStageStatus>;
-  authVerificationSource: 'admin_sdk' | null;
-  startedAt: string;
-  updatedAt: string;
-  failedStage: DeletionStageKey | null;
-  lastErrorCode: string | null;
-  lastErrorMessage: string | null;
-  history?: Array<{
-    stage: DeletionStageKey;
-    status: DeletionStageStatus;
-    at: string;
-    errorCode?: string;
-    errorMessage?: string;
-  }>;
+  email?: string;
+  status: CloudDeletionLockStatus;
+  phase: DeletionStageKey;
+  failedStage?: DeletionStageKey | null;
+  lastErrorCode?: string | null;
+  lastErrorMessage?: string | null;
+  startedAt?: string;
+  updatedAt?: string;
 }
 
-export function toAccountDeletionStateFromServer(
-  record: ServerDeletionMirrorInput,
-  recoveryToken?: string
+export function toAccountDeletionStateFromLock(
+  lock: CloudDeletionLockMirrorInput,
+  existingLocal?: AccountDeletionState | null
 ): AccountDeletionState {
-  return {
-    uid: record.uid,
-    email: record.email || '',
-    status:
-      record.status === 'closed'
-        ? 'completed'
-        : record.status === 'failed'
-          ? 'failed'
-          : record.status === 'auth_verified_deleted'
-            ? 'failed'
-            : 'in_progress',
-    operationId: record.operationId,
-    ...(recoveryToken ? { recoveryToken } : {}),
-    serverStatus: record.status,
-    authVerificationSource: record.authVerificationSource,
-    startedAt: record.startedAt,
-    updatedAt: record.updatedAt,
-    failedStage: record.failedStage,
-    lastErrorCode: record.lastErrorCode,
-    lastErrorMessage: record.lastErrorMessage,
-    stages: { ...record.stages },
-    history: (record.history || []).map((entry) => ({
-      stage: entry.stage,
-      status: entry.status,
-      at: entry.at,
-      ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
-      ...(entry.errorMessage ? { errorMessage: entry.errorMessage } : {}),
-    })),
-  };
+  const now = new Date().toISOString();
+  const cloudDeleted = lock.status === 'cloud_deleted';
+  const base = existingLocal && existingLocal.uid === lock.uid
+    ? {
+        ...existingLocal,
+        stages: { ...existingLocal.stages },
+        history: existingLocal.history.map((h) => ({ ...h })),
+      }
+    : createInitialAccountDeletionState(lock.uid, lock.email || '');
+
+  base.lockPath = getAccountDeletionLockDocPath(lock.uid);
+  base.cloudLockStatus = lock.status;
+  base.status = lock.status === 'failed' || cloudDeleted ? 'failed' : 'in_progress';
+  if (cloudDeleted || lock.phase !== 'reauth') {
+    base.stages.reauth = 'succeeded';
+  }
+  base.stages.permissionCheck = 'succeeded';
+  if (cloudDeleted) {
+    base.stages.firestore = 'succeeded';
+  }
+  if (lock.phase === 'auth' && base.stages.storage === 'pending' && cloudDeleted) {
+    base.stages.storage = 'succeeded';
+  }
+  if (lock.failedStage) {
+    base.failedStage = lock.failedStage;
+    base.stages[lock.failedStage] = 'failed';
+  }
+  if (lock.lastErrorCode !== undefined) {
+    base.lastErrorCode = lock.lastErrorCode ?? null;
+  }
+  if (lock.lastErrorMessage !== undefined) {
+    base.lastErrorMessage = lock.lastErrorMessage ?? null;
+  }
+  if (lock.startedAt) base.startedAt = lock.startedAt;
+  base.updatedAt = lock.updatedAt || now;
+  return base;
 }
 
 export function readAccountDeletionState(uid: string): AccountDeletionState | null {
@@ -317,23 +315,18 @@ export function tryWriteAccountDeletionState(
 export function isRecoverableAccountDeletionState(
   state: Partial<AccountDeletionState> | null | undefined
 ): state is AccountDeletionState {
-  if (
-    !state ||
-    !state.uid ||
-    state.status === 'completed' ||
-    state.serverStatus === 'closed' ||
-    !state.stages
-  ) {
+  if (!state || !state.uid || state.status === 'completed' || !state.stages) {
     return false;
   }
   if (state.stages.localCleanup === 'succeeded') {
     return false;
   }
   return (
-    state.serverStatus === 'auth_verified_deleted' ||
+    state.cloudLockStatus === 'cloud_deleted' ||
     state.stages.auth === 'succeeded' ||
     state.stages.auth === 'running' ||
-    state.stages.firestore === 'succeeded'
+    state.stages.firestore === 'succeeded' ||
+    state.stages.permissionCheck === 'succeeded'
   );
 }
 

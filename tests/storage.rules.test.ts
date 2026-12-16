@@ -1,14 +1,9 @@
-import crypto from 'node:crypto';
 import { assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { deleteObject, getBytes, listAll, ref, uploadBytes } from 'firebase/storage';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MINDRA_FIRESTORE_DATABASE_ID } from '../src/lib/firebase';
 import { createNamedEmulatorHarness, type NamedEmulatorHarness } from './emulatorHelpers';
-
-function sha256LowerHex(value: string): string {
-  return crypto.createHash('sha256').update(value.trim().toLowerCase(), 'utf8').digest('hex');
-}
 
 async function assertStorageDenied(promise: Promise<unknown>): Promise<void> {
   const err = await assertFails(promise);
@@ -231,113 +226,53 @@ describe('Official Firebase Emulator Storage Rules Tests', () => {
     await assertSucceeds(deleteObject(fileRef));
   });
 
-  it('5. Blocks new Storage uploads and updates during unresolved account deletion even from a stale session on another device', async () => {
-    // Stale Device B session (issued before deletion started, WITHOUT accountDeletionPending claim)
-    const staleDeviceBStorage = harness.authenticatedStorage('u_locked_storage', {
-      email: 'LockedStorage@example.com',
+  it('5. Supports Spark Client-SDK Storage cleanup during active UID deletion lock while blocking cross-user and unverified operations', async () => {
+    const ownerDb = harness.authenticatedFirestore('u_spark_del', {
+      email: 'sparkdel@example.com',
       email_verified: true,
     });
-    // Another Auth UID created on another device using the same locked email
-    const newUidSameEmailStorage = harness.authenticatedStorage('u_new_uid_same_email', {
-      email: 'lockedstorage@example.com',
+    const ownerStorage = harness.authenticatedStorage('u_spark_del', {
+      email: 'sparkdel@example.com',
       email_verified: true,
     });
-    // Session carrying accountDeletionPending token claim
-    const claimLockedStorage = harness.authenticatedStorage('u_claim_only', {
-      email: 'claimonly@example.com',
+    const otherUserStorage = harness.authenticatedStorage('u_other_spark', {
+      email: 'other@example.com',
       email_verified: true,
-      accountDeletionPending: true,
-    } as never);
-    // Unrelated verified user must NOT be affected
-    const unrelatedStorage = harness.authenticatedStorage('u_unrelated_ok', {
-      email: 'unrelated@example.com',
-      email_verified: true,
+    });
+    const unverifiedStorage = harness.authenticatedStorage('u_spark_del', {
+      email: 'sparkdel@example.com',
+      email_verified: false,
     });
 
     const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-    const existingRef = ref(staleDeviceBStorage, 'users/u_locked_storage/existing.png');
+    const bannerRef = ref(ownerStorage, 'users/u_spark_del/banner.png');
+    await assertSucceeds(uploadBytes(bannerRef, pngBytes, { contentType: 'image/png' }));
 
-    // Before deletion lock exists: upload succeeds normally
-    await assertSucceeds(uploadBytes(existingRef, pngBytes, { contentType: 'image/png' }));
-
-    // Server creates deletion locks in (default) Firestore DB (as mirrored by adminResources)
-    const emailHash = sha256LowerHex('lockedstorage@example.com');
-    await harness.withDefaultFirestoreRulesDisabled(async (defaultDb) => {
-      await setDoc(doc(defaultDb, 'accountDeletionLocks', 'uid_u_locked_storage'), {
-        lockType: 'uid',
-        activeOperationId: 'del_u_locked_storage_op1',
-        uid: 'u_locked_storage',
-        emailHash,
-        updatedAt: new Date().toISOString(),
-      });
-      await setDoc(doc(defaultDb, 'accountDeletionLocks', `email_${emailHash}`), {
-        lockType: 'email',
-        activeOperationId: 'del_u_locked_storage_op1',
-        uid: 'u_locked_storage',
-        emailHash,
-        updatedAt: new Date().toISOString(),
-      });
-    });
-
-    // Stale Device B session CANNOT upload new file or overwrite existing file
-    await assertFails(
-      uploadBytes(ref(staleDeviceBStorage, 'users/u_locked_storage/new_from_device_b.png'), pngBytes, {
-        contentType: 'image/png',
-      })
-    );
-    await assertFails(uploadBytes(existingRef, pngBytes, { contentType: 'image/png' }));
-
-    // Different UID sharing the locked email CANNOT upload new files either
-    await assertFails(
-      uploadBytes(
-        ref(newUidSameEmailStorage, 'users/u_new_uid_same_email/dup_upload.png'),
-        pngBytes,
-        { contentType: 'image/png' }
-      )
-    );
-
-    // Claim-only accountDeletionPending: true ALSO blocks upload directly
-    await assertStorageDenied(
-      uploadBytes(ref(claimLockedStorage, 'users/u_claim_only/claim_blocked.png'), pngBytes, {
-        contentType: 'image/png',
-      })
-    );
-
-    // UID-lock-only (without email lock or claim) ALSO blocks upload directly
-    const uidOnlyStorage = harness.authenticatedStorage('u_uid_only_storage', {
-      email: 'uidonlystorage@example.com',
-      email_verified: true,
-    });
-    await harness.withDefaultFirestoreRulesDisabled(async (defaultDb) => {
-      await setDoc(doc(defaultDb, 'accountDeletionLocks', 'uid_u_uid_only_storage'), {
-        lockType: 'uid',
-        activeOperationId: 'del_uid_only_storage_op',
-        uid: 'u_uid_only_storage',
-        emailHash: sha256LowerHex('uidonlystorage@example.com'),
-        updatedAt: new Date().toISOString(),
-      });
-    });
-    await assertStorageDenied(
-      uploadBytes(ref(uidOnlyStorage, 'users/u_uid_only_storage/uid_blocked.png'), pngBytes, {
-        contentType: 'image/png',
-      })
-    );
-
-    // Resumable cleanup delete on existing file remains allowed for owner, and unrelated users stay unaffected
-    await assertSucceeds(deleteObject(existingRef));
+    // Activate UID-scoped deletion lock in named Firestore DB
     await assertSucceeds(
-      uploadBytes(ref(unrelatedStorage, 'users/u_unrelated_ok/ok.png'), pngBytes, {
-        contentType: 'image/png',
+      setDoc(doc(ownerDb, 'users', 'u_spark_del', 'accountDeletion', 'state'), {
+        uid: 'u_spark_del',
+        status: 'in_progress',
+        lockActive: true,
+        phase: 'storage',
+        startedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       })
     );
 
-    // Once locks are removed after clean closure, uploads are allowed again
-    await harness.withDefaultFirestoreRulesDisabled(async (defaultDb) => {
-      await deleteDoc(doc(defaultDb, 'accountDeletionLocks', 'uid_u_locked_storage'));
-      await deleteDoc(doc(defaultDb, 'accountDeletionLocks', `email_${emailHash}`));
-    });
+    // Cross-user and unverified attempts remain strictly unauthorized on Spark
+    await assertStorageDenied(deleteObject(ref(otherUserStorage, 'users/u_spark_del/banner.png')));
+    await assertStorageDenied(getBytes(ref(unverifiedStorage, 'users/u_spark_del/banner.png')));
+    await assertStorageDenied(deleteObject(ref(unverifiedStorage, 'users/u_spark_del/banner.png')));
+
+    // Verified owner can list and drain all their Storage objects while locked
+    const listing = await assertSucceeds(listAll(ref(ownerStorage, 'users/u_spark_del')));
+    expect(listing.items.length).toBe(1);
+    await assertSucceeds(deleteObject(bannerRef));
+
+    // Other verified user remains completely unaffected
     await assertSucceeds(
-      uploadBytes(ref(staleDeviceBStorage, 'users/u_locked_storage/after_close.png'), pngBytes, {
+      uploadBytes(ref(otherUserStorage, 'users/u_other_spark/safe.png'), pngBytes, {
         contentType: 'image/png',
       })
     );

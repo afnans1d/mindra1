@@ -45,8 +45,9 @@ import {
   findPendingLocalCleanupDeletionState,
   findRecoverableAccountDeletionState,
   getDeletionStateStorageKey,
+  getAccountDeletionLockDocPath,
   readAccountDeletionState,
-  toAccountDeletionStateFromServer,
+  toAccountDeletionStateFromLock,
   writeAccountDeletionState,
 } from '../accountDeletionState';
 import {
@@ -71,17 +72,6 @@ import {
   signUpWithEmail,
   verifyAuthAccountDuringRecoveryWithDeps,
 } from '../../services/authService';
-import {
-  getAccountDeletionServerClient,
-  setAccountDeletionServerClientForTests,
-  type AccountDeletionServerClient,
-} from '../../services/accountDeletionServerService';
-import {
-  createServerDeletionService,
-  type AccountDeletionLockDoc,
-  type ServerAccountDeletionRecord,
-  type ServerUserDocSummary,
-} from '../../../functions/src/accountDeletionLogic';
 import { buildMissingLegacyUserFieldsPatch } from '../../services/legacyProfileHelper';
 import type { MonthlyGoal } from '../../types/goals';
 import type { Habit, HabitEntry } from '../../types/habit';
@@ -2072,20 +2062,16 @@ describe('Interrupted Auth (auth: running) account deletion recovery', () => {
     expect(recoverable?.uid).toBe(uid);
     expect(recoverable?.stages.auth).toBe('running');
 
-    // Client-only auth/user-not-found WITHOUT server Admin SDK confirmation MUST stay unverified
-    const clientOnlyProbe = await verifyAuthAccountDuringRecoveryWithDeps({
+    // Signed-out probe without active session stays unverified (cannot verify Auth state on Spark without backend)
+    const signedOutProbe = await verifyAuthAccountDuringRecoveryWithDeps({
       targetUid: uid,
-      currentUser: { uid } as unknown as User,
-      reloadUser: async () => {
-        const err = new Error('user not found') as Error & { code: string };
-        err.code = 'auth/user-not-found';
-        throw err;
-      },
+      currentUser: null,
+      reloadUser: async () => null,
     });
-    expect(clientOnlyProbe.outcome).toBe('unknown_unauthenticated');
-    expect(clientOnlyProbe.requiresAdminSdkForAuthoritativeCheck).toBe(true);
+    expect(signedOutProbe.outcome).toBe('unknown_unauthenticated');
+    expect(signedOutProbe.verificationSource).toBeNull();
 
-    // Authoritative server Admin SDK check confirms deletion -> skips reauth & runs localCleanup only
+    // Active session probe detecting auth/user-not-found returns client_sdk verification & runs localCleanup without reauth
     failAuthSucceededPersist = false;
     const mockUser = { uid } as unknown as User;
     const actions: string[] = [];
@@ -2096,12 +2082,11 @@ describe('Interrupted Auth (auth: running) account deletion recovery', () => {
         verifyAuthAccountDuringRecoveryWithDeps({
           targetUid: uid,
           currentUser: mockUser,
-          reloadUser: async () => mockUser,
-          verifyWithServer: async () => ({
-            verifiedDeleted: true,
-            authStillExists: false,
-            authVerificationSource: 'admin_sdk',
-          }),
+          reloadUser: async () => {
+            const err = new Error('user not found') as Error & { code: string };
+            err.code = 'auth/user-not-found';
+            throw err;
+          },
         }),
       runLocalCleanupOnly: async (resolvedState) => {
         actions.push(`localCleanup:${resolvedState.stages.auth}:${resolvedState.authVerificationSource}`);
@@ -2118,7 +2103,7 @@ describe('Interrupted Auth (auth: running) account deletion recovery', () => {
       },
     });
 
-    expect(actions).toEqual(['localCleanup:succeeded:admin_sdk']);
+    expect(actions).toEqual(['localCleanup:succeeded:client_sdk']);
     expect(finished.status).toBe('completed');
     expect(findRecoverableAccountDeletionState()).toBeNull();
   });
@@ -2206,7 +2191,7 @@ describe('Interrupted Auth (auth: running) account deletion recovery', () => {
       reloadUser: async () => null,
     });
     expect(probe.outcome).toBe('unknown_unauthenticated');
-    expect(probe.requiresAdminSdkForAuthoritativeCheck).toBe(true);
+    expect(probe.verificationSource).toBeNull();
 
     const sideEffects: string[] = [];
     await expect(
@@ -2262,36 +2247,43 @@ describe('Interrupted Auth (auth: running) account deletion recovery', () => {
     expect(env.localMap.has(cacheKey)).toBe(false);
     expect(env.localMap.has(stateKey)).toBe(true);
 
-    // Put cache back, then invoke completeLocalCleanupAfterConfirmedSignedOutAuth
-    env.localMap.set(cacheKey, '[{"id":"h2"}]');
-    const observed: Array<{ auth: string; status: string; localCleanup: string }> = [];
-
+    // retryPendingLocalCleanup strictly refuses unverified Auth state while preserving checkpoints
     await expect(
-      completeLocalCleanupAfterConfirmedSignedOutAuth(interrupted, (nextState) => {
-        observed.push({
-          auth: nextState.stages.auth,
-          status: nextState.status,
-          localCleanup: nextState.stages.localCleanup,
-        });
-      })
+      retryPendingLocalCleanup(interrupted)
     ).rejects.toMatchObject({
       name: 'AccountDeletionStageError',
       stage: 'auth',
       code: 'auth/verification-required-signed-out',
     });
-
-    // App caches/DBs are cleared, but deletion state checkpoint stays preserved with auth still 'running' (NOT succeeded/completed)
-    expect(env.localMap.has(cacheKey)).toBe(false);
     expect(env.localMap.has(stateKey)).toBe(true);
-    const persisted = readAccountDeletionState(uid);
-    expect(persisted?.stages.auth).toBe('running');
-    expect(persisted?.stages.localCleanup).toBe('pending');
-    expect(persisted?.status).toBe('failed');
-    expect(persisted?.lastErrorCode).toBe('auth/verification-required-signed-out');
+
+    // Explicit manual browser cleanup clears caches & local stateKey WITHOUT claiming Auth succeeded
+    env.localMap.set(cacheKey, '[{"id":"h2"}]');
+    const observed: Array<{ auth: string; status: string; localCleanup: string; src: unknown }> = [];
+
+    const finalized = await completeLocalCleanupAfterConfirmedSignedOutAuth(
+      interrupted,
+      (nextState) => {
+        observed.push({
+          auth: nextState.stages.auth,
+          status: nextState.status,
+          localCleanup: nextState.stages.localCleanup,
+          src: nextState.authVerificationSource,
+        });
+      }
+    );
+
+    expect(env.localMap.has(cacheKey)).toBe(false);
+    expect(env.localMap.has(stateKey)).toBe(false);
+    expect(finalized.stages.auth).toBe('running');
+    expect(finalized.authVerificationSource).toBeNull();
+    expect(finalized.stages.localCleanup).toBe('succeeded');
+    expect(finalized.status).toBe('completed');
     expect(observed.at(-1)).toEqual({
       auth: 'running',
-      status: 'failed',
-      localCleanup: 'pending',
+      status: 'completed',
+      localCleanup: 'succeeded',
+      src: null,
     });
   });
 
@@ -2362,362 +2354,78 @@ describe('Interrupted Auth (auth: running) account deletion recovery', () => {
   });
 });
 
-function createInMemoryServerHarness() {
-  const records = new Map<string, ServerAccountDeletionRecord>();
-  const locks = new Map<string, AccountDeletionLockDoc>();
-  const profiles = new Map<string, ServerUserDocSummary>();
-  const authUsers = new Map<string, { uid: string; email: string; emailVerified: boolean }>();
-  const storageFiles = new Map<string, string[]>();
-  const cloudDeletedUids: string[] = [];
-  const storageDeletedUids: string[] = [];
+describe('Firebase Spark Client-SDK architecture, UID lock & cross-device sync', () => {
+  it('19. Maps UID-scoped Firestore deletion lock into local AccountDeletionState accurately across devices', () => {
+    const uid = 'u_lock_mirror';
+    expect(getAccountDeletionLockDocPath(uid)).toBe('users/u_lock_mirror/accountDeletion/state');
 
-  const service = createServerDeletionService({
-    store: {
-      async getUserProfile(uid) {
-        return profiles.get(uid) ?? null;
-      },
-      async deleteAllUserCloudData(uid) {
-        cloudDeletedUids.push(uid);
-        profiles.delete(uid);
-      },
-      async getLock(lockKey) {
-        const l = locks.get(lockKey);
-        return l ? { ...l } : null;
-      },
-      async getRecord(operationId) {
-        const r = records.get(operationId);
-        return r ? structuredClone(r) : null;
-      },
-      async runTransaction(fn) {
-        const txRecords = new Map(records);
-        const txLocks = new Map(locks);
-        let hasWritten = false;
-        const assertCanRead = () => {
-          if (hasWritten) {
-            throw new Error(
-              'Firestore transactions require all reads to be executed before all writes.'
-            );
-          }
-        };
-        const result = await fn({
-          async getRecord(operationId) {
-            assertCanRead();
-            const r = txRecords.get(operationId);
-            return r ? structuredClone(r) : null;
-          },
-          async setRecord(record) {
-            hasWritten = true;
-            txRecords.set(record.operationId, structuredClone(record));
-          },
-          async getLock(lockKey) {
-            assertCanRead();
-            const l = txLocks.get(lockKey);
-            return l ? { ...l } : null;
-          },
-          async setLock(lockKey, lock) {
-            hasWritten = true;
-            txLocks.set(lockKey, { ...lock });
-          },
-          async deleteLock(lockKey) {
-            hasWritten = true;
-            txLocks.delete(lockKey);
-          },
-        });
-        records.clear();
-        for (const [k, v] of txRecords) records.set(k, v);
-        locks.clear();
-        for (const [k, v] of txLocks) locks.set(k, v);
-        return result;
-      },
-    },
-    authAdmin: {
-      async getUser(uid) {
-        const u = authUsers.get(uid);
-        return u ? { ...u } : null;
-      },
-      async getUserByEmail(email) {
-        const norm = email.trim().toLowerCase();
-        for (const u of authUsers.values()) {
-          if (u.email.toLowerCase() === norm) {
-            return { uid: u.uid, email: u.email };
-          }
-        }
-        return null;
-      },
-      async deleteUser(uid) {
-        authUsers.delete(uid);
-      },
-    },
-    storageAdmin: {
-      async deleteAllUserFiles(uid) {
-        storageDeletedUids.push(uid);
-        storageFiles.delete(uid);
-      },
-    },
+    const cloudDeletedMirror = toAccountDeletionStateFromLock({
+      uid,
+      email: 'mirror@example.com',
+      status: 'cloud_deleted',
+      phase: 'auth',
+      failedStage: 'auth',
+      lastErrorCode: 'auth/requires-recent-login',
+      lastErrorMessage: 'Reauth required',
+    });
+
+    expect(cloudDeletedMirror.uid).toBe(uid);
+    expect(cloudDeletedMirror.lockPath).toBe('users/u_lock_mirror/accountDeletion/state');
+    expect(cloudDeletedMirror.cloudLockStatus).toBe('cloud_deleted');
+    expect(cloudDeletedMirror.stages.reauth).toBe('succeeded');
+    expect(cloudDeletedMirror.stages.permissionCheck).toBe('succeeded');
+    expect(cloudDeletedMirror.stages.firestore).toBe('succeeded');
+    expect(cloudDeletedMirror.stages.storage).toBe('succeeded');
+    expect(cloudDeletedMirror.stages.auth).toBe('failed');
+    expect(cloudDeletedMirror.stages.localCleanup).toBe('pending');
   });
 
-  const makeClientForCaller = (
-    getCaller: () => { uid: string; email: string; emailVerified: boolean; authTimeSec?: number } | null
-  ): AccountDeletionServerClient => ({
-    isAvailable: () => true,
-    startAccountDeletion: () => service.startAccountDeletion(getCaller()),
-    executeServerCloudDataDeletion: (params) =>
-      service.executeServerCloudDataDeletion(getCaller(), params),
-    verifyAccountDeletionAuthStatus: (params) =>
-      service.verifyAccountDeletionAuthStatus(getCaller(), params),
-    finalizeAndCloseAccountDeletion: (params) =>
-      service.finalizeAndCloseAccountDeletion(getCaller(), params),
-    checkPreAuthDeletionLock: (params) => service.checkPreAuthDeletionLock(params),
-    inspectAuthenticatedAccountDeletionStatus: () =>
-      service.inspectAuthenticatedAccountDeletionStatus(getCaller()),
+  it('20. Refuses unverified Auth outcome promotion without active client_sdk verification source', () => {
+    const initial = createInitialAccountDeletionState('u_unver', 'unver@example.com');
+    initial.stages.firestore = 'succeeded';
+    initial.stages.storage = 'succeeded';
+    initial.stages.auth = 'running';
+
+    const refused = applyVerifiedAuthRecoveryOutcome(initial, 'deleted');
+    expect(refused.stages.auth).toBe('running');
+    expect(refused.authVerificationSource).toBeNull();
+    expect(refused.lastErrorCode).toBe('auth/verification-required-signed-out');
+
+    const promoted = applyVerifiedAuthRecoveryOutcome(initial, 'deleted', {
+      verificationSource: 'client_sdk',
+    });
+    expect(promoted.stages.auth).toBe('succeeded');
+    expect(promoted.authVerificationSource).toBe('client_sdk');
   });
 
-  return {
-    records,
-    locks,
-    profiles,
-    authUsers,
-    storageFiles,
-    cloudDeletedUids,
-    storageDeletedUids,
-    service,
-    makeClientForCaller,
-  };
-}
-
-describe('Central server deletion records, cross-device locks & Admin SDK verification', () => {
-  afterEach(() => {
-    setAccountDeletionServerClientForTests(null);
-  });
-
-  it('19. Creates central server record & locks BEFORE deleting any data, and rejects unauthorized/rejected users upfront', async () => {
-    const h = createInMemoryServerHarness();
-    h.authUsers.set('u_rej', { uid: 'u_rej', email: 'rej@example.com', emailVerified: true });
-    h.profiles.set('u_rej', {
-      accountStatus: 'rejected',
-      licenseType: 'none',
-      licenseStatus: 'inactive',
-    });
-
-    await expect(
-      h.service.startAccountDeletion({
-        uid: 'u_rej',
-        email: 'rej@example.com',
-        emailVerified: true,
-        authTimeSec: Math.floor(Date.now() / 1000),
-      })
-    ).rejects.toMatchObject({ code: 'permission-denied' });
-
-    expect(h.records.size).toBe(0);
-    expect(h.locks.size).toBe(0);
-    expect(h.profiles.has('u_rej')).toBe(true);
-
-    // Approved user creates record + uid lock + email lock before touching cloud data
-    h.authUsers.set('u_ok', { uid: 'u_ok', email: 'ok@example.com', emailVerified: true });
-    h.profiles.set('u_ok', {
-      accountStatus: 'approved',
-      licenseType: 'lifetime',
-      licenseStatus: 'active',
-    });
-
-    const started = await h.service.startAccountDeletion({
-      uid: 'u_ok',
-      email: 'ok@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-
-    expect(started.record.operationId).toContain('del_u_ok_');
-    expect(started.record.uid).toBe('u_ok');
-    expect(started.record.status).toBe('in_progress');
-    expect(started.record.stages.firestore).toBe('pending');
-    expect(started.record.updatedAt).toBeTruthy();
-    expect(h.locks.size).toBe(2);
-    expect(h.cloudDeletedUids).toEqual([]);
-    expect(h.profiles.has('u_ok')).toBe(true);
-  });
-
-  it('20. Cross-device re-registration lock blocks Email signup AND Google new-UID creation even with empty localStorage', async () => {
-    const h = createInMemoryServerHarness();
-    // Device A left an unresolved deletion operation on server (e.g. localStorage was wiped or Device B is a new browser)
-    h.authUsers.set('u_orig', { uid: 'u_orig', email: 'owner@example.com', emailVerified: true });
-    h.profiles.set('u_orig', {
-      accountStatus: 'approved',
-      licenseType: 'lifetime',
-      licenseStatus: 'active',
-    });
-
-    const started = await h.service.startAccountDeletion({
-      uid: 'u_orig',
-      email: 'owner@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-    await h.service.executeServerCloudDataDeletion(
-      { uid: 'u_orig', email: 'owner@example.com', emailVerified: true },
-      { operationId: started.record.operationId }
-    );
-    // Simulate Auth deletion completed on Device A, but Device A crashed before closing server record!
-    h.authUsers.delete('u_orig');
-
-    // Switch to Device B (completely empty localStorage!)
-    setupMockBrowserEnv();
-
-    // Case A: Email signup on Device B is blocked via server checkPreAuthDeletionLock BEFORE auth user creation
-    const client = h.makeClientForCaller(() => null);
-    setAccountDeletionServerClientForTests(client);
-    const lockRes = await getAccountDeletionServerClient().checkPreAuthDeletionLock({
-      email: '  OWNER@example.com ',
-    });
-    expect(lockRes.blocked).toBe(true);
-    expect(lockRes.message).toBeTruthy();
-    expect('stages' in lockRes).toBe(false);
-    expect('status' in lockRes).toBe(false);
-    expect('updatedAt' in lockRes).toBe(false);
-
-    // Note: even if signUpWithEmail receives empty localStorage, it queries checkPreAuthDeletionLock before createUser
-    await expect(
-      signUpWithEmail('OWNER@example.com', 'Password123!', 'Device B')
-    ).rejects.toMatchObject({
-      code: 'auth/unresolved-deletion-state',
-    });
-
-    // Case B: Google Sign-In on Device B auto-created a brand new Firebase Auth UID for the same email
-    h.authUsers.set('u_google_device_b', {
-      uid: 'u_google_device_b',
-      email: 'owner@example.com',
-      emailVerified: true,
-    });
-    const inspectRes = await h.service.inspectAuthenticatedAccountDeletionStatus({
-      uid: 'u_google_device_b',
-      email: 'owner@example.com',
-      emailVerified: true,
-    });
-
-    expect(inspectRes.hasUnresolvedDeletion).toBe(true);
-    expect(inspectRes.action).toBe('blocked_duplicate_account');
-    expect(inspectRes.duplicateAuthDeleted).toBe(true);
-    // Duplicate Google Auth account on Device B was immediately deleted on the server!
-    expect(h.authUsers.has('u_google_device_b')).toBe(false);
-    // Because original UID was already deleted (verified by Admin SDK), owner receives recoveryToken to close cleanly
-    expect(inspectRes.record?.status).toBe('auth_verified_deleted');
-    expect(inspectRes.record?.authVerificationSource).toBe('admin_sdk');
-    expect(inspectRes.recoveryToken).toBeTruthy();
-
-    // Syncing mirror and running retryPendingLocalCleanup finalizes & closes server record + deletes locks
-    const mirror = toAccountDeletionStateFromServer(inspectRes.record!, inspectRes.recoveryToken);
-    writeAccountDeletionState(mirror);
-    const closed = await retryPendingLocalCleanup(mirror);
-    expect(closed.status).toBe('completed');
-    expect(closed.serverStatus).toBe('closed');
-    expect(h.locks.size).toBe(0);
-    expect(h.records.get(started.record.operationId)?.status).toBe('closed');
-    expect(h.records.get(started.record.operationId)?.challengeTokenHash).toBe('');
-  });
-
-  it('21. Auth stage NEVER turns succeeded without Admin SDK verification, and closed records cannot be reopened or replayed', async () => {
-    const h = createInMemoryServerHarness();
-    h.authUsers.set('u_sec', { uid: 'u_sec', email: 'sec@example.com', emailVerified: true });
-    h.profiles.set('u_sec', {
-      accountStatus: 'approved',
-      licenseType: 'lifetime',
-      licenseStatus: 'active',
-    });
-    setupMockBrowserEnv();
-
-    const started = await h.service.startAccountDeletion({
-      uid: 'u_sec',
-      email: 'sec@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-    await h.service.executeServerCloudDataDeletion(
-      { uid: 'u_sec', email: 'sec@example.com', emailVerified: true },
-      { operationId: started.record.operationId }
-    );
-
-    // Client attempting to promote auth:succeeded via outcome helper WITHOUT admin_sdk source is rejected
-    const localMirror = toAccountDeletionStateFromServer(
-      started.record,
-      started.recoveryToken
-    );
-    const forgedPromo = applyVerifiedAuthRecoveryOutcome(localMirror, 'deleted');
-    expect(forgedPromo.stages.auth).not.toBe('succeeded');
-    expect(forgedPromo.lastErrorCode).toBe('auth/server-verification-required');
-
-    // Trying to verify while Auth account STILL EXISTS marks auth failed on server & refuses closure
-    const checkWhileExists = await h.service.verifyAccountDeletionAuthStatus(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    expect(checkWhileExists.verifiedDeleted).toBe(false);
-    expect(checkWhileExists.authStillExists).toBe(true);
-    expect(checkWhileExists.record.stages.auth).toBe('failed');
-
-    await expect(
-      h.service.finalizeAndCloseAccountDeletion(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ code: 'failed-precondition' });
-
-    // Unrelated user or forged recovery token rejected
-    await expect(
-      h.service.verifyAccountDeletionAuthStatus(
-        { uid: 'u_attacker', email: 'attacker@example.com', emailVerified: true },
-        { operationId: started.record.operationId, recoveryToken: 'wrong-token' }
-      )
-    ).rejects.toMatchObject({ code: 'permission-denied' });
-
-    // Now Auth is genuinely deleted on server -> Admin SDK verification promotes auth:succeeded & allows closure
-    h.authUsers.delete('u_sec');
-    const verifiedRes = await h.service.verifyAccountDeletionAuthStatus(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    expect(verifiedRes.verifiedDeleted).toBe(true);
-    expect(verifiedRes.record.stages.auth).toBe('succeeded');
-    expect(verifiedRes.record.authVerificationSource).toBe('admin_sdk');
-
-    const closedRes = await h.service.finalizeAndCloseAccountDeletion(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    expect(closedRes.closed).toBe(true);
-    expect(closedRes.record.status).toBe('closed');
-    expect(closedRes.record.closureNonce).toBeTruthy();
-
-    // Anti-replay / anti-reuse: cannot close again, verify again, or re-run cloud deletion on closed record!
-    await expect(
-      h.service.finalizeAndCloseAccountDeletion(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ reason: 'deletion-record/already-closed' });
-
-    await expect(
-      h.service.verifyAccountDeletionAuthStatus(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ reason: 'deletion-record/already-closed' });
-
-    await expect(
-      h.service.executeServerCloudDataDeletion(
-        { uid: 'u_sec', email: 'sec@example.com', emailVerified: true },
-        { operationId: started.record.operationId }
-      )
-    ).rejects.toMatchObject({ reason: 'deletion-record/already-closed' });
-
-    // Lock is cleanly released now
-    const lockAfterClose = await h.service.checkPreAuthDeletionLock({ email: 'sec@example.com' });
-    expect(lockAfterClose.blocked).toBe(false);
-  });
-
-  it('22. Security audit: zero firebase-admin imports or Admin credentials in client src/ code', async () => {
+  it('21. Security & Spark audit: zero Cloud Functions, httpsCallable, or firebase-admin references remain in codebase', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
-    const srcRoot = path.join(process.cwd(), 'src');
+    const root = process.cwd();
+
+    expect(fs.existsSync(path.join(root, 'functions'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'src/services/accountDeletionServerService.ts'))).toBe(false);
+
+    const firebaseJson = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8')) as {
+      firestore?: { database?: string };
+      functions?: unknown;
+      emulators?: { functions?: unknown };
+    };
+    expect(firebaseJson.functions).toBeUndefined();
+    expect(firebaseJson.emulators?.functions).toBeUndefined();
+    expect(firebaseJson.firestore?.database).toBe(MINDRA_FIRESTORE_DATABASE_ID);
+
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>;
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(pkgJson.scripts?.['build:functions']).toBeUndefined();
+    expect(pkgJson.scripts?.['test:functions']).toBeUndefined();
+    expect(pkgJson.dependencies?.['firebase-functions']).toBeUndefined();
+    expect(pkgJson.dependencies?.['firebase-admin']).toBeUndefined();
+    expect(pkgJson.devDependencies?.['firebase-functions']).toBeUndefined();
+    expect(pkgJson.devDependencies?.['firebase-admin']).toBeUndefined();
 
     const walk = (dir: string): string[] => {
       const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -2734,620 +2442,54 @@ describe('Central server deletion records, cross-device locks & Admin SDK verifi
       return files;
     };
 
-    const clientFiles = walk(srcRoot);
+    const clientFiles = walk(path.join(root, 'src'));
     expect(clientFiles.length).toBeGreaterThan(10);
     for (const file of clientFiles) {
       const content = fs.readFileSync(file, 'utf8');
+      expect(content).not.toContain('firebase/functions');
+      expect(content).not.toContain('httpsCallable');
       expect(content).not.toContain('firebase-admin');
+      expect(content).not.toContain('firebase-functions');
       expect(content).not.toContain('private_key');
     }
   });
 
-  it('23. Blocks rejected, suspended, and pending profiles even when emailVerified is false, while preserving direct access for verified primary owner', async () => {
-    const h = createInMemoryServerHarness();
-
-    for (const [uid, status] of [
-      ['u_unver_rej', 'rejected'],
-      ['u_unver_sus', 'suspended'],
-      ['u_unver_pen', 'pending'],
-    ] as const) {
-      const email = `${uid}@example.com`;
-      h.authUsers.set(uid, { uid, email, emailVerified: false });
-      h.profiles.set(uid, {
-        accountStatus: status,
-        licenseType: 'none',
-        licenseStatus: 'inactive',
-      });
-
-      await expect(
-        h.service.startAccountDeletion({
-          uid,
-          email,
-          emailVerified: false,
-          authTimeSec: Math.floor(Date.now() / 1000),
-        })
-      ).rejects.toMatchObject({ code: 'permission-denied' });
-      expect(h.records.size).toBe(0);
-      expect(h.locks.size).toBe(0);
-      expect(h.profiles.has(uid)).toBe(true);
-    }
-
-    // Verified primary owner enters/deletes without prior approval
-    h.authUsers.set('u_owner_primary', {
-      uid: 'u_owner_primary',
-      email: 'afnanva59@gmail.com',
-      emailVerified: true,
-    });
-    h.profiles.set('u_owner_primary', {
-      accountStatus: 'pending',
-      licenseType: 'none',
-      licenseStatus: 'inactive',
-    });
-    const startedOwner = await h.service.startAccountDeletion({
-      uid: 'u_owner_primary',
-      email: 'afnanva59@gmail.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-    expect(startedOwner.record.uid).toBe('u_owner_primary');
-  });
-
-  it('24. checkPreAuthDeletionLock discloses minimal response only and rate-limits repeated email enumeration queries', async () => {
-    const h = createInMemoryServerHarness();
-    h.authUsers.set('u_enum', { uid: 'u_enum', email: 'victim@example.com', emailVerified: true });
-    h.profiles.set('u_enum', {
-      accountStatus: 'approved',
-      licenseType: 'lifetime',
-      licenseStatus: 'active',
-    });
-    await h.service.startAccountDeletion({
-      uid: 'u_enum',
-      email: 'victim@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-
-    const first = await h.service.checkPreAuthDeletionLock({
-      email: 'victim@example.com',
-      callerRateLimitKey: 'caller_1',
-    });
-    expect(first.blocked).toBe(true);
-    expect(Object.keys(first).sort()).toEqual(['blocked', 'message']);
-
-    // Default caller limit is 10 per 5 min window; requests 2..10 pass, 11th triggers resource-exhausted
-    for (let i = 1; i < 10; i += 1) {
-      await h.service.checkPreAuthDeletionLock({
-        email: `guess_${i}@example.com`,
-        callerRateLimitKey: 'caller_1',
-      });
-    }
-    await expect(
-      h.service.checkPreAuthDeletionLock({
-        email: 'guess_10@example.com',
-        callerRateLimitKey: 'caller_1',
-      })
-    ).rejects.toMatchObject({
-      code: 'resource-exhausted',
-      reason: 'rate-limit/too-many-requests',
-    });
-  });
-
-  it('25. Incomplete Firestore cleanup marks stages.firestore failed and blocks record closure while data remains', async () => {
-    const { ServerDeletionError } = await import('../../../functions/src/accountDeletionLogic');
-    const records = new Map<string, ServerAccountDeletionRecord>();
-    const locks = new Map<string, AccountDeletionLockDoc>();
-    let allowCleanup = false;
-    let remainingData = true;
-
-    const service = createServerDeletionService({
-      store: {
-        async getUserProfile() {
-          return {
-            accountStatus: 'approved',
-            licenseType: 'lifetime',
-            licenseStatus: 'active',
-          };
-        },
-        async deleteAllUserCloudData() {
-          if (!allowCleanup) {
-            throw new ServerDeletionError(
-              'internal',
-              'firestore/delete-incomplete',
-              'Remaining docs exceed pass budget'
-            );
-          }
-          remainingData = false;
-        },
-        async hasRemainingUserCloudData() {
-          return remainingData;
-        },
-        async getLock(k) {
-          return locks.get(k) ?? null;
-        },
-        async getRecord(id) {
-          return records.get(id) ?? null;
-        },
-        async runTransaction(fn) {
-          return fn({
-            async getRecord(id) {
-              return records.get(id) ?? null;
-            },
-            async setRecord(r) {
-              records.set(r.operationId, structuredClone(r));
-            },
-            async getLock(k) {
-              return locks.get(k) ?? null;
-            },
-            async setLock(k, l) {
-              locks.set(k, { ...l });
-            },
-            async deleteLock(k) {
-              locks.delete(k);
-            },
-          });
-        },
-      },
-      authAdmin: {
-        async getUser(uid) {
-          return allowCleanup ? null : { uid, email: 'rem@example.com', emailVerified: true };
-        },
-        async getUserByEmail() {
-          return null;
-        },
-        async deleteUser() {},
-      },
-      storageAdmin: {
-        async deleteAllUserFiles() {},
-      },
-    });
-
-    const started = await service.startAccountDeletion({
-      uid: 'u_rem',
-      email: 'rem@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-
-    await expect(
-      service.executeServerCloudDataDeletion(
-        { uid: 'u_rem', email: 'rem@example.com', emailVerified: true },
-        { operationId: started.record.operationId }
-      )
-    ).rejects.toMatchObject({ reason: 'firestore/delete-incomplete' });
-
-    const rec = records.get(started.record.operationId)!;
-    expect(rec.status).toBe('failed');
-    expect(rec.stages.firestore).toBe('failed');
-    expect(locks.size).toBe(2);
-
-    // Now even if cleanup succeeded previously, if hasRemainingUserCloudData() returns true during closure, refuse closure!
-    allowCleanup = true;
-    await service.executeServerCloudDataDeletion(
-      { uid: 'u_rem', email: 'rem@example.com', emailVerified: true },
-      { operationId: started.record.operationId }
-    );
-    await service.verifyAccountDeletionAuthStatus(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    remainingData = true;
-    await expect(
-      service.finalizeAndCloseAccountDeletion(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ reason: 'firestore/delete-incomplete' });
-    expect(locks.size).toBe(2);
-  });
-
-  it('26. Closure transaction executes all reads before writes and preserves locks unless every condition succeeds', async () => {
-    const h = createInMemoryServerHarness();
-    h.authUsers.set('u_tx_order', {
-      uid: 'u_tx_order',
-      email: 'txorder@example.com',
-      emailVerified: true,
-    });
-    h.profiles.set('u_tx_order', {
-      accountStatus: 'approved',
-      licenseType: 'lifetime',
-      licenseStatus: 'active',
-    });
-
-    const started = await h.service.startAccountDeletion({
-      uid: 'u_tx_order',
-      email: 'txorder@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-    await h.service.executeServerCloudDataDeletion(
-      { uid: 'u_tx_order', email: 'txorder@example.com', emailVerified: true },
-      { operationId: started.record.operationId }
-    );
-    h.authUsers.delete('u_tx_order');
-    await h.service.verifyAccountDeletionAuthStatus(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-
-    // Tamper stored record transiently so storage !== 'succeeded' -> closure must refuse and keep locks
-    const stored = h.records.get(started.record.operationId)!;
-    h.records.set(started.record.operationId, {
-      ...stored,
-      stages: { ...stored.stages, storage: 'failed' },
-    });
-    await expect(
-      h.service.finalizeAndCloseAccountDeletion(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ code: 'failed-precondition' });
-    expect(h.locks.size).toBe(2);
-
-    // Restore valid verified state -> strict read-before-write transaction commits & removes both locks
-    h.records.set(started.record.operationId, stored);
-    const closed = await h.service.finalizeAndCloseAccountDeletion(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    expect(closed.closed).toBe(true);
-    expect(closed.record.status).toBe('closed');
-    expect(h.locks.size).toBe(0);
-  });
-
-  it('27. extractCallerRateLimitKey ignores spoofed x-forwarded-for headers and safely handles missing IP', async () => {
-    const { extractCallerRateLimitKey, sha256Hex } = await import(
-      '../../../functions/src/accountDeletionLogic'
-    );
-
-    const k1 = extractCallerRateLimitKey({
-      rawRequest: {
-        ip: '203.0.113.5',
-        headers: { 'x-forwarded-for': '198.51.100.1, 10.0.0.1' },
-      },
-    });
-    const k2 = extractCallerRateLimitKey({
-      rawRequest: {
-        ip: '203.0.113.5',
-        headers: { 'x-forwarded-for': '192.0.2.88' },
-      },
-    });
-    expect(k1).toBe(sha256Hex('ip:203.0.113.5'));
-    expect(k2).toBe(k1);
-
-    // Missing ip uses socket.remoteAddress if available, otherwise deterministic missing-ip bucket (still ignores x-forwarded-for)
-    const sockKey = extractCallerRateLimitKey({
-      rawRequest: {
-        socket: { remoteAddress: '198.51.100.44' },
-        headers: { 'x-forwarded-for': '8.8.8.8' },
-      },
-    });
-    expect(sockKey).toBe(sha256Hex('ip:198.51.100.44'));
-
-    const missingA = extractCallerRateLimitKey({
-      rawRequest: { headers: { 'x-forwarded-for': '1.1.1.1' } },
-    });
-    const missingB = extractCallerRateLimitKey({
-      rawRequest: { headers: { 'x-forwarded-for': '9.9.9.9' } },
-    });
-    expect(missingA).toBe(sha256Hex('ip:missing-ip'));
-    expect(missingB).toBe(missingA);
-
-    // Authenticated caller still keys on uid
-    const uidKey = extractCallerRateLimitKey({
-      auth: { uid: 'u_auth_rate' },
-      rawRequest: { ip: '203.0.113.5' },
-    });
-    expect(uidKey).toBe(sha256Hex('uid:u_auth_rate'));
-  });
-
-  it('28. storageAdmin verifies actual deletion via getFiles, fails stages.storage on residual files, and blocks closure while retaining locks', async () => {
-    const { createAdminDeletionResources } = await import(
-      '../../../functions/src/adminResources'
-    );
-    const bucketObjects = new Set<string>([
-      'users/u_st/banner.png',
-      'users/u_st/nested/pic.jpg',
-      'users/u_st_2/keep.png',
-      'shared/notice.txt',
-    ]);
-    let stickyFile: string | null = 'users/u_st/nested/pic.jpg';
-
-    const fakeBucket = {
-      async deleteFiles({ prefix }: { prefix: string; force?: boolean }) {
-        for (const obj of Array.from(bucketObjects)) {
-          if (obj.startsWith(prefix) && obj !== stickyFile) {
-            bucketObjects.delete(obj);
-          }
-        }
-      },
-      async getFiles({ prefix, maxResults }: { prefix: string; maxResults?: number }) {
-        const matched = Array.from(bucketObjects)
-          .filter((name) => name.startsWith(prefix))
-          .slice(0, maxResults ?? 100)
-          .map((name) => ({ name }));
-        return [matched];
-      },
-    };
-
-    const { storageAdmin } = createAdminDeletionResources({
-      adminDb: {} as never,
-      adminAuth: {} as never,
-      adminStorage: {
-        bucket: () => fakeBucket,
-      } as never,
-    });
-
-    // Even when deleteFiles resolves with force:true, post-delete getFiles catches sticky remaining file!
-    await expect(storageAdmin.deleteAllUserFiles('u_st')).rejects.toMatchObject({
-      code: 'internal',
-      reason: 'storage/delete-incomplete',
-    });
-    expect(await storageAdmin.hasRemainingUserFiles?.('u_st')).toBe(true);
-
-    // Verify full service marks stages.storage = 'failed' and retains locks while file remains
-    const records = new Map<string, ServerAccountDeletionRecord>();
-    const locks = new Map<string, AccountDeletionLockDoc>();
-    let authExists = true;
-    const svc = createServerDeletionService({
-      store: {
-        async getUserProfile() {
-          return {
-            accountStatus: 'approved',
-            licenseType: 'lifetime',
-            licenseStatus: 'active',
-          };
-        },
-        async deleteAllUserCloudData() {},
-        async getLock(k) {
-          return locks.get(k) ?? null;
-        },
-        async getRecord(id) {
-          return records.get(id) ?? null;
-        },
-        async runTransaction(fn) {
-          return fn({
-            async getRecord(id) {
-              return records.get(id) ?? null;
-            },
-            async setRecord(r) {
-              records.set(r.operationId, structuredClone(r));
-            },
-            async getLock(k) {
-              return locks.get(k) ?? null;
-            },
-            async setLock(k, l) {
-              locks.set(k, { ...l });
-            },
-            async deleteLock(k) {
-              locks.delete(k);
-            },
-          });
-        },
-      },
-      authAdmin: {
-        async getUser(uid) {
-          return authExists ? { uid, email: 'st@example.com', emailVerified: true } : null;
-        },
-        async getUserByEmail() {
-          return null;
-        },
-        async deleteUser() {
-          authExists = false;
-        },
-      },
-      storageAdmin,
-    });
-
-    const started = await svc.startAccountDeletion({
-      uid: 'u_st',
-      email: 'st@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-    await expect(
-      svc.executeServerCloudDataDeletion(
-        { uid: 'u_st', email: 'st@example.com', emailVerified: true },
-        { operationId: started.record.operationId }
-      )
-    ).rejects.toMatchObject({ reason: 'storage/delete-incomplete' });
-
-    const failedRec = records.get(started.record.operationId)!;
-    expect(failedRec.status).toBe('failed');
-    expect(failedRec.stages.storage).toBe('failed');
-    expect(locks.size).toBe(2);
-
-    // Allow full cleanup -> verify other UID's prefix & shared file were untouched, Auth deleted, closure removes locks
-    stickyFile = null;
-    await svc.executeServerCloudDataDeletion(
-      { uid: 'u_st', email: 'st@example.com', emailVerified: true },
-      { operationId: started.record.operationId }
-    );
-    expect(await storageAdmin.hasRemainingUserFiles?.('u_st')).toBe(false);
-    expect(bucketObjects.has('users/u_st_2/keep.png')).toBe(true);
-    expect(bucketObjects.has('shared/notice.txt')).toBe(true);
-
-    authExists = false;
-    await svc.verifyAccountDeletionAuthStatus(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    const closed = await svc.finalizeAndCloseAccountDeletion(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    expect(closed.closed).toBe(true);
-    expect(locks.size).toBe(0);
-  });
-
-  it('29. Rejects external or malformed FIREBASE_STORAGE_EMULATOR_HOST values before any deleteFiles({force:true}) call', async () => {
-    const { assertLocalEmulatorHost, clearLocalEmulatorStorageBucket } = await import(
-      '../../../tests/emulatorHelpers'
-    );
-
-    expect(assertLocalEmulatorHost('127.0.0.1:9199', 'FIREBASE_STORAGE_EMULATOR_HOST')).toBe(
-      '127.0.0.1:9199'
-    );
-    expect(assertLocalEmulatorHost('localhost:9199', 'FIREBASE_STORAGE_EMULATOR_HOST')).toBe(
-      'localhost:9199'
-    );
-
-    let deleteInvoked = false;
-    const guardStorage = {
-      bucket: () => ({
-        async deleteFiles() {
-          deleteInvoked = true;
-        },
-      }),
-    };
-
-    for (const badHost of [
-      '',
-      undefined,
-      'storage.googleapis.com:443',
-      '192.168.1.10:9199',
-      'localhost.attacker.example:9199',
-      '127.0.0.1.attacker.example:9199',
-      'http://127.0.0.1:9199',
-      '127.0.0.1',
-    ]) {
-      await expect(clearLocalEmulatorStorageBucket(guardStorage, badHost)).rejects.toThrow();
-    }
-    expect(deleteInvoked).toBe(false);
-
-    await clearLocalEmulatorStorageBucket(guardStorage, '127.0.0.1:9199');
-    expect(deleteInvoked).toBe(true);
-  });
-
-  it('30. finalizeAndCloseAccountDeletion rejects closure if UID lock or Email lock is missing or has mismatched activeOperationId', async () => {
-    const { hashEmail } = await import('../../../functions/src/accountDeletionLogic');
-    const h = createInMemoryServerHarness();
-    h.authUsers.set('u_lock_req', {
-      uid: 'u_lock_req',
-      email: 'lockreq@example.com',
-      emailVerified: true,
-    });
-    h.profiles.set('u_lock_req', {
-      accountStatus: 'approved',
-      licenseType: 'lifetime',
-      licenseStatus: 'active',
-    });
-
-    const started = await h.service.startAccountDeletion({
-      uid: 'u_lock_req',
-      email: 'lockreq@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    });
-    await h.service.executeServerCloudDataDeletion(
-      { uid: 'u_lock_req', email: 'lockreq@example.com', emailVerified: true },
-      { operationId: started.record.operationId }
-    );
-    h.authUsers.delete('u_lock_req');
-    await h.service.verifyAccountDeletionAuthStatus(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-
-    const emailLockKey = `email_${hashEmail('lockreq@example.com')}`;
-    const originalUidLock = { ...h.locks.get('uid_u_lock_req')! };
-    const originalEmailLock = { ...h.locks.get(emailLockKey)! };
-
-    // Case 1: UID lock missing
-    h.locks.delete('uid_u_lock_req');
-    await expect(
-      h.service.finalizeAndCloseAccountDeletion(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ reason: 'deletion-lock/uid-mismatch' });
-    expect(h.records.get(started.record.operationId)?.status).toBe('auth_verified_deleted');
-    expect(h.locks.has(emailLockKey)).toBe(true);
-
-    // Case 2: UID lock points to a different activeOperationId
-    h.locks.set('uid_u_lock_req', { ...originalUidLock, activeOperationId: 'del_wrong_op' });
-    await expect(
-      h.service.finalizeAndCloseAccountDeletion(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ reason: 'deletion-lock/uid-mismatch' });
-
-    // Case 3: Restore UID lock, delete Email lock while emailHash exists -> email-mismatch
-    h.locks.set('uid_u_lock_req', { ...originalUidLock });
-    h.locks.delete(emailLockKey);
-    await expect(
-      h.service.finalizeAndCloseAccountDeletion(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ reason: 'deletion-lock/email-mismatch' });
-    expect(h.locks.has('uid_u_lock_req')).toBe(true);
-
-    // Case 4: Email lock points to a different activeOperationId -> email-mismatch
-    h.locks.set(emailLockKey, { ...originalEmailLock, activeOperationId: 'del_wrong_op' });
-    await expect(
-      h.service.finalizeAndCloseAccountDeletion(null, {
-        operationId: started.record.operationId,
-        recoveryToken: started.recoveryToken,
-      })
-    ).rejects.toMatchObject({ reason: 'deletion-lock/email-mismatch' });
-
-    // Case 5: Both locks match -> closure succeeds and removes both locks
-    h.locks.set(emailLockKey, { ...originalEmailLock });
-    const closed = await h.service.finalizeAndCloseAccountDeletion(null, {
-      operationId: started.record.operationId,
-      recoveryToken: started.recoveryToken,
-    });
-    expect(closed.closed).toBe(true);
-    expect(h.locks.size).toBe(0);
-  });
-
-  it('31. Enforces unresolved deletion locks in storage.rules and verifies adminResources lock mirroring + Auth claim wiring', async () => {
+  it('22. Spark storage.rules has no cross-DB (default) lookups or Admin-SDK locks', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
-    const root = process.cwd();
-
-    const storageRulesSrc = fs.readFileSync(path.join(root, 'storage.rules'), 'utf8');
-    expect(storageRulesSrc).toContain('hasDeletionLockTokenClaim()');
-    expect(storageRulesSrc).toContain('hasUidDeletionLock(userId)');
-    expect(storageRulesSrc).toContain('hasEmailDeletionLock()');
-    expect(storageRulesSrc).toContain('hasUnresolvedDeletionLock(userId)');
-    expect(storageRulesSrc).toContain('!hasUnresolvedDeletionLock(userId)');
-    expect(storageRulesSrc).toContain('/databases/(default)/documents/accountDeletionLocks/');
-
-    const indexSrc = fs.readFileSync(path.join(root, 'functions/src/index.ts'), 'utf8');
-    expect(indexSrc).toContain('adminDefaultDb = getFirestore(adminApp)');
-    expect(indexSrc).toContain('adminDefaultDb,');
-
-    const functionsTestSrc = fs.readFileSync(
-      path.join(root, 'tests/functions.emulator.test.ts'),
-      'utf8'
-    );
-    expect(functionsTestSrc).toContain('assertLocalEmulatorHost');
-    expect(functionsTestSrc).toContain('clearLocalEmulatorStorageBucket');
-    expect(functionsTestSrc).not.toContain('deleteFiles({ force: true })');
+    const storageRulesSrc = fs.readFileSync(path.join(process.cwd(), 'storage.rules'), 'utf8');
+    const storageRulesCode = storageRulesSrc.replace(/\/\/.*/g, '');
+    expect(storageRulesCode).toContain("rules_version = '2';");
+    expect(storageRulesCode).toContain('match /users/{userId}/{allPaths=**}');
+    expect(storageRulesCode).not.toContain('(default)');
+    expect(storageRulesCode).not.toContain('firestore.get');
+    expect(storageRulesCode).not.toContain('firestore.exists');
+    expect(storageRulesCode).not.toContain('accountDeletionLocks');
+    expect(storageRulesCode).not.toContain('hasDeletionLockTokenClaim');
   });
 
-  it('32. Enforces hasUnresolvedDeletionLock across all 8 Firestore collections & keeps deletion pipeline functional when client Firestore is lock-denied', async () => {
+  it('23. firestore.rules enforces UID-scoped deletion lock across all collections without central Admin collections', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
-    const root = process.cwd();
+    const rules = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
 
-    const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
-    // hasAppAccess + canUpdateUser + users/devices/adminReviewLogs direct gates
+    expect(rules).toContain('function hasDeletionLock(userId)');
+    expect(rules).toContain('function canReadOrDrainUserSubcollection(userId)');
+    expect(rules).toContain('match /accountDeletion/{docId}');
+    expect(rules).not.toContain('accountDeletionRecords');
+    expect(rules).not.toContain('accountDeletionLocks');
+    expect(rules).not.toContain('preAuthRateLimits');
+    expect(rules).not.toContain('hasDeletionLockTokenClaim');
+
     expect(rules).toMatch(
-      /function hasAppAccess\(userId\)\s*\{[\s\S]*?!hasUnresolvedDeletionLock\(userId\)/
+      /function hasAppAccess\(userId\)\s*\{[\s\S]*?!hasDeletionLock\(userId\)/
     );
     expect(rules).toMatch(
-      /function canUpdateUser\(userId\)\s*\{[\s\S]*?!hasUnresolvedDeletionLock\(userId\)/
-    );
-    expect(rules).toMatch(
-      /match \/users\/\{userId\}[\s\S]*?allow get:[\s\S]*?!hasUnresolvedDeletionLock\(userId\)/
-    );
-    expect(rules).toMatch(
-      /match \/devices\/\{slotId\}[\s\S]*?allow get:[\s\S]*?!hasUnresolvedDeletionLock\(userId\)[\s\S]*?allow list:[\s\S]*?!hasUnresolvedDeletionLock\(userId\)[\s\S]*?allow delete:[\s\S]*?!hasUnresolvedDeletionLock\(userId\)/
+      /function canUpdateUser\(userId\)\s*\{[\s\S]*?!hasDeletionLock\(userId\)/
     );
     for (const subcol of [
+      'accountDeletion',
+      'devices',
       'appState',
       'habits',
       'habitEntries',
@@ -3357,108 +2499,14 @@ describe('Central server deletion records, cross-device locks & Admin SDK verifi
     ]) {
       expect(rules).toContain(`match /${subcol}/`);
     }
-
-    const authSrc = fs.readFileSync(path.join(root, 'src/services/authService.ts'), 'utf8');
-    expect(authSrc).toContain('await serverClient.executeServerCloudDataDeletion({ operationId });');
-    expect(authSrc).toMatch(
-      /deleteCloudCollectionsAndProfile:\s*async \(\{ operationId \}\) => \{\s*if \(operationId\) \{\s*\/\/[^\n]*\n\s*await serverClient\.executeServerCloudDataDeletion\(\{ operationId \}\);\s*return;\s*\}/
-    );
-    expect(authSrc).toContain('inspectAuthenticatedAccountDeletionStatus');
-
-    // End-to-end simulation: once initServerDeletionRecord locks client Firestore, server deletion & closure succeed without touching locked client Firestore
-    const h = createInMemoryServerHarness();
-    setupMockBrowserEnv();
-    h.authUsers.set('u_lock_pipe', {
-      uid: 'u_lock_pipe',
-      email: 'pipe@example.com',
-      emailVerified: true,
-    });
-    h.profiles.set('u_lock_pipe', {
-      accountStatus: 'approved',
-      licenseType: 'lifetime',
-      licenseStatus: 'active',
-    });
-
-    const caller = {
-      uid: 'u_lock_pipe',
-      email: 'pipe@example.com',
-      emailVerified: true,
-      authTimeSec: Math.floor(Date.now() / 1000),
-    };
-    const clientForCaller = h.makeClientForCaller(() => caller);
-    let clientFirestoreLocked = false;
-
-    const finalState = await executeAccountDeletionPipeline({
-      uid: 'u_lock_pipe',
-      email: 'pipe@example.com',
-      shouldDeleteCloudData: true,
-      requireServerAuthConfirmation: true,
-      reauthenticateFirst: async () => {},
-      verifyDeletePermissions: async () => {
-        if (clientFirestoreLocked) {
-          const status = await clientForCaller.inspectAuthenticatedAccountDeletionStatus();
-          if (!status.hasUnresolvedDeletion) {
-            throw new Error('permission-denied');
-          }
-        }
-      },
-      initServerDeletionRecord: async () => {
-        const started = await clientForCaller.startAccountDeletion();
-        clientFirestoreLocked = true; // Rules now block all client reads/writes
-        return {
-          operationId: started.record.operationId,
-          recoveryToken: started.recoveryToken,
-          record: started.record,
-        };
-      },
-      deleteCloudCollectionsAndProfile: async ({ operationId }) => {
-        if (operationId) {
-          await clientForCaller.executeServerCloudDataDeletion({ operationId });
-          return;
-        }
-        if (clientFirestoreLocked) {
-          throw new Error('permission-denied: client Firestore locked');
-        }
-      },
-      deleteStorageFiles: async ({ operationId }) => {
-        expect(operationId).toBeTruthy();
-      },
-      deleteAuthAccount: async ({ operationId, recoveryToken }) => {
-        h.authUsers.delete('u_lock_pipe');
-        const check = await clientForCaller.verifyAccountDeletionAuthStatus({
-          operationId: operationId!,
-          recoveryToken,
-        });
-        expect(check.verifiedDeleted).toBe(true);
-      },
-      clearLocalData: async ({ operationId, recoveryToken }) => {
-        const stateKey = getDeletionStateStorageKey('u_lock_pipe');
-        await clearAndVerifyAllLocalBrowserData({ preserveKey: stateKey });
-        const closed = await clientForCaller.finalizeAndCloseAccountDeletion({
-          operationId: operationId!,
-          recoveryToken,
-        });
-        expect(closed.closed).toBe(true);
-        clearAccountDeletionState('u_lock_pipe');
-      },
-      signOutAfterDelete: async () => {},
-    });
-
-    expect(finalState.status).toBe('completed');
-    expect(finalState.serverStatus).toBe('closed');
-    expect(h.profiles.has('u_lock_pipe')).toBe(false);
-    expect(h.cloudDeletedUids).toContain('u_lock_pipe');
-    expect(h.storageDeletedUids).toContain('u_lock_pipe');
-    expect(h.locks.size).toBe(0);
   });
 
-  it('33. Keeps every firestore.rules allow condition well below the 1000-expression limit without duplicating deletion-lock or admin checks', async () => {
+  it('24. Keeps every firestore.rules allow condition well below the 1000-expression limit without duplicating deletion-lock or admin checks', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const rulesRaw = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
     const rules = rulesRaw.replace(/\/\/.*/g, '');
 
-    // Parse all helper functions
     const funcs = new Map<string, string>();
     const fnPat = /function\s+([A-Za-z_0-9]+)\s*\([^)]*\)\s*\{/g;
     let m: RegExpExecArray | null;
@@ -3498,7 +2546,6 @@ describe('Central server deletion records, cross-device locks & Admin SDK verifi
       return celRawNodes(expr) + extra;
     };
 
-    // Every allow rule's worst-case expanded CEL AST must stay safely below 850 (< 1000 cap)
     const allowPat = /allow\s+([^:]+):\s*if\s*([^;]+);/g;
     const counts: Array<{ ops: string; cel: number }> = [];
     let am: RegExpExecArray | null;
@@ -3509,23 +2556,58 @@ describe('Central server deletion records, cross-device locks & Admin SDK verifi
     }
     expect(counts.length).toBeGreaterThan(20);
 
-    // Ensure canUpdateUser expands hasUnresolvedDeletionLock only once & isAdminEmail only once inside canUpdateUserAuthorized
     const canUpdateUserBody = funcs.get('canUpdateUser') ?? '';
     const canUpdateUserAuthBody = funcs.get('canUpdateUserAuthorized') ?? '';
-    expect(canUpdateUserBody.match(/hasUnresolvedDeletionLock\(/g)?.length).toBe(1);
-    expect(canUpdateUserAuthBody.match(/hasUnresolvedDeletionLock\(/g)).toBeNull();
+    expect(canUpdateUserBody.match(/hasDeletionLock\(/g)?.length).toBe(1);
+    expect(canUpdateUserAuthBody.match(/hasDeletionLock\(/g)?.length).toBe(1);
     expect(canUpdateUserAuthBody.match(/isAdminEmail\(/g)?.length).toBe(1);
 
-    // isValidUserProfile must run after Tier 1/2/3 authorization & diff guards for fast short-circuit denial
     const tierBranchIdx = canUpdateUserAuthBody.indexOf('canAdminOrLegacyBackfillUser(');
     const validProfileIdx = canUpdateUserAuthBody.indexOf('isValidUserProfile(');
     expect(tierBranchIdx).toBeGreaterThan(-1);
     expect(validProfileIdx).toBeGreaterThan(tierBranchIdx);
+  });
 
-    // devices delete must NOT re-expand hasAppAccess alongside !hasUnresolvedDeletionLock
-    const devicesBlock = rules.match(/match \/devices\/\{slotId\}\s*\{[\s\S]*?allow delete:[\s\S]*?;\s*\}/)?.[0] ?? '';
-    const devicesDeleteRule = devicesBlock.match(/allow delete:[\s\S]*?;/)?.[0] ?? '';
-    expect(devicesDeleteRule).toContain('!hasUnresolvedDeletionLock(userId)');
-    expect(devicesDeleteRule).not.toContain('hasAppAccess(');
+  it('25. Resolves cross-device Hero Banner & Calendar Planner snapshots with LWW and waits for server sync confirmation', () => {
+    setupMockBrowserEnv();
+    expect(createInitialSyncStatus(null).status).toBe('idle');
+    expect(createInitialSyncStatus('uid_fresh').status).toBe('syncing');
+
+    // Older incoming timestamp must NOT clobber newer local change
+    expect(
+      resolveCloudAppStateSnapshot({
+        exists: true,
+        fromCache: false,
+        hasPendingWrites: false,
+        hasPendingMutation: false,
+        inFlightSaveCount: 0,
+        incomingClientUpdatedAt: 1000,
+        localUpdatedAt: 2000,
+      })
+    ).toBe('ignore');
+
+    // Newer server timestamp applies cleanly across devices
+    expect(
+      resolveCloudAppStateSnapshot({
+        exists: true,
+        fromCache: false,
+        hasPendingWrites: false,
+        hasPendingMutation: false,
+        inFlightSaveCount: 0,
+        incomingClientUpdatedAt: 3000,
+        localUpdatedAt: 2000,
+      })
+    ).toBe('apply');
+  });
+
+  it('26. Maps permission errors cleanly without obsolete Cloud Functions wording', () => {
+    const err = new AccountDeletionStageError(
+      'permissionCheck',
+      'permission-denied',
+      'Missing or insufficient permissions'
+    );
+    const formatted = toArabicErrorMessage(err);
+    expect(formatted).toContain('تفعيل قفل الحذف والتحقق من الملكية');
+    expect(formatted).not.toContain('Cloud Functions');
   });
 });

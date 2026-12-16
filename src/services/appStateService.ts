@@ -177,6 +177,7 @@ export function subscribeHeroBannerCloud(
   const ref = doc(db, 'users', uid, 'appState', 'heroBanner');
   return onSnapshot(
     ref,
+    { includeMetadataChanges: true },
     (snap) => {
       if (!snap.exists()) {
         onData({
@@ -208,10 +209,11 @@ export async function saveHeroBannerCloud(
   if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
   const path = `users/${uid}/appState/heroBanner`;
   const mode = banner.mode;
-  const dataUrl =
-    mode === 'custom' && typeof banner.dataUrl === 'string'
-      ? banner.dataUrl.slice(0, 740_000)
-      : '';
+  const rawDataUrl = mode === 'custom' && typeof banner.dataUrl === 'string' ? banner.dataUrl : '';
+  if (rawDataUrl.length > 740_000) {
+    throw new Error('حجم صورة الغلاف يتجاوز الحد المسموح للمزامنة السحابية.');
+  }
+  const dataUrl = rawDataUrl.startsWith('data:image/') ? rawDataUrl : '';
   const effectiveMode = mode === 'custom' && !dataUrl ? 'default' : mode;
 
   try {
@@ -282,6 +284,7 @@ export function subscribeCalendarPlannerCloud(
   const ref = doc(db, 'users', uid, 'appState', 'calendarPlanner');
   return onSnapshot(
     ref,
+    { includeMetadataChanges: true },
     (snap) => {
       if (!snap.exists()) {
         onData({

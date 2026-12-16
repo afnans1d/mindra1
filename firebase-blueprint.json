@@ -96,7 +96,6 @@
         "accountStatus",
         "licenseType",
         "licenseStatus",
-        "maxDevices",
         "reviewedBy",
         "reviewNote",
         "createdAt",
@@ -105,7 +104,7 @@
     },
     "DeviceSlot": {
       "title": "DeviceSlot",
-      "description": "Authorized device slot (slot_1 or slot_2) enforcing the 2-device maximum per licensed account.",
+      "description": "Authorized device record per verified account with unlimited multi-device access.",
       "type": "object",
       "properties": {
         "userId": {
@@ -116,7 +115,9 @@
         },
         "slotId": {
           "type": "string",
-          "enum": ["slot_1", "slot_2"]
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "deviceId": {
           "type": "string",
@@ -446,42 +447,27 @@
       },
       "required": ["userId", "title", "monthKey", "completed", "createdAt", "updatedAt"]
     },
-    "AccountDeletionRecord": {
-      "title": "AccountDeletionRecord",
-      "description": "Server-managed central deletion operation record keyed by operationId. Clients have zero write permissions.",
+    "AccountDeletionLockState": {
+      "title": "AccountDeletionLockState",
+      "description": "UID-scoped client-SDK deletion lock document stored at users/{uid}/accountDeletion/state while cloud deletion is active.",
       "type": "object",
       "properties": {
-        "operationId": { "type": "string" },
         "uid": { "type": "string" },
-        "email": { "type": "string" },
-        "emailHash": { "type": "string" },
-        "status": {
+        "status": { "type": "string", "enum": ["in_progress", "failed", "cloud_deleted"] },
+        "lockActive": { "type": "boolean" },
+        "phase": {
           "type": "string",
-          "enum": ["in_progress", "failed", "auth_verified_deleted", "closed"]
+          "enum": ["reauth", "permissionCheck", "firestore", "storage", "auth", "localCleanup"]
         },
-        "stages": { "type": "object" },
-        "authVerificationSource": { "type": ["string", "null"] },
-        "authVerifiedDeletedAt": { "type": ["string", "null"] },
-        "challengeTokenHash": { "type": "string" },
-        "closedAt": { "type": ["string", "null"] },
-        "closureNonce": { "type": ["string", "null"] },
-        "startedAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "failedStage": {
+          "type": ["string", "null"]
+        },
+        "lastErrorCode": { "type": ["string", "null"] },
+        "lastErrorMessage": { "type": ["string", "null"] },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["operationId", "uid", "status", "stages", "startedAt", "updatedAt"]
-    },
-    "AccountDeletionLock": {
-      "title": "AccountDeletionLock",
-      "description": "Server-managed lock keyed by uid_{uid} or email_{sha256(email)} enforcing cross-device re-registration lock until closure.",
-      "type": "object",
-      "properties": {
-        "lockType": { "type": "string", "enum": ["uid", "email"] },
-        "activeOperationId": { "type": "string" },
-        "uid": { "type": "string" },
-        "emailHash": { "type": "string" },
-        "updatedAt": { "type": "string" }
-      },
-      "required": ["lockType", "activeOperationId", "uid", "emailHash", "updatedAt"]
+      "required": ["uid", "status", "lockActive", "phase", "startedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -489,9 +475,13 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile, review status, lifetime license, and preferences owned by {userId}."
     },
+    "/users/{userId}/accountDeletion/state": {
+      "schema": { "$ref": "#/entities/AccountDeletionLockState" },
+      "description": "UID-scoped account deletion lock preventing new writes across devices until cloud deletion finishes."
+    },
     "/users/{userId}/devices/{slotId}": {
       "schema": { "$ref": "#/entities/DeviceSlot" },
-      "description": "Fixed 2-slot authorized device registry (slot_1 and slot_2) per licensed account."
+      "description": "Authorized device registry supporting unlimited devices per verified account."
     },
     "/adminReviewLogs/{logId}": {
       "schema": { "$ref": "#/entities/AdminReviewLog" },
@@ -516,14 +506,6 @@
     "/users/{userId}/monthlyGoals/{goalId}": {
       "schema": { "$ref": "#/entities/MonthlyGoal" },
       "description": "User-owned monthly goals scoped to YYYY-MM."
-    },
-    "/accountDeletionRecords/{operationId}": {
-      "schema": { "$ref": "#/entities/AccountDeletionRecord" },
-      "description": "Central server-owned account deletion lifecycle record (admin SDK write only)."
-    },
-    "/accountDeletionLocks/{lockKey}": {
-      "schema": { "$ref": "#/entities/AccountDeletionLock" },
-      "description": "Server-owned UID and email hash locks blocking cross-device re-registration while deletion is unresolved."
     }
   }
 }

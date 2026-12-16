@@ -19,6 +19,7 @@ import { readUserStore, removeUserStoreKey, writeUserStore } from '../lib/sync/o
 import {
   createInitialSyncStatus,
   enqueueMutation,
+  getPendingCount,
   getPendingMutations,
   removeMutation,
 } from '../lib/sync/syncEngine';
@@ -51,6 +52,7 @@ import {
   updateHabit,
   updateHabitColor,
   upsertHabitEntry,
+  type FirestoreSnapshotMeta,
 } from '../services/habitService';
 import {
   createNote,
@@ -101,7 +103,7 @@ interface MindraDataContextValue {
   calendarPlanner: CalendarPlannerStore;
   reloadAll: () => Promise<void>;
   flushPendingQueue: () => Promise<void>;
-  updateHeroBanner: (next: StoredHeroBanner) => void;
+  updateHeroBanner: (next: StoredHeroBanner) => Promise<void>;
   updateCalendarPlanner: (
     updater: (prev: CalendarPlannerStore) => CalendarPlannerStore
   ) => void;
@@ -149,6 +151,10 @@ function isPermissionDeniedError(error: unknown): boolean {
   return (
     code.includes('permission-denied') || msg.includes('missing or insufficient permissions')
   );
+}
+
+function isOnlineNavigator(): boolean {
+  return typeof navigator !== 'undefined' ? navigator.onLine : true;
 }
 
 function mergeEntriesWithPending(uid: string, cloudEntries: HabitEntry[]): HabitEntry[] {
@@ -219,12 +225,23 @@ export function resolveCloudAppStateSnapshot(params: {
   hasPendingWrites: boolean;
   hasPendingMutation: boolean;
   inFlightSaveCount: number;
+  incomingClientUpdatedAt?: number;
+  localUpdatedAt?: number;
 }): CloudAppStateResolution {
   if (params.hasPendingMutation || params.inFlightSaveCount > 0 || params.hasPendingWrites) {
     return 'ignore';
   }
   if (!params.exists) {
     return params.fromCache ? 'ignore' : 'reset_to_default';
+  }
+  if (
+    typeof params.incomingClientUpdatedAt === 'number' &&
+    typeof params.localUpdatedAt === 'number' &&
+    params.incomingClientUpdatedAt > 0 &&
+    params.localUpdatedAt > 0 &&
+    params.incomingClientUpdatedAt < params.localUpdatedAt
+  ) {
+    return 'ignore';
   }
   return 'apply';
 }
@@ -250,6 +267,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const inFlightFlushRef = useRef<Promise<void> | null>(null);
   const inFlightBannerSavesRef = useRef<number>(0);
   const inFlightCalendarSavesRef = useRef<number>(0);
+  const localBannerUpdatedAtRef = useRef<number>(0);
   const localCalendarUpdatedAtRef = useRef<number>(0);
   const calendarSyncTimerRef = useRef<number | null>(null);
   const calendarLatestRef = useRef<CalendarPlannerStore>(EMPTY_CALENDAR_STORE);
@@ -290,6 +308,88 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     []
   );
 
+  const markWriteSyncSuccess = useCallback((targetUid: string) => {
+    if (activeUidRef.current !== targetUid) return;
+    const pendingCount = getPendingCount(targetUid);
+    setSyncStatus((prev) => ({
+      ...prev,
+      status: pendingCount > 0 ? prev.status : 'synced',
+      pendingCount,
+      lastSyncedAt: new Date().toISOString(),
+      errorMessage: null,
+    }));
+  }, []);
+
+  const runTrackedMutation = useCallback(
+    async <T,>(targetUid: string, task: () => Promise<T>): Promise<T> => {
+      setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
+      try {
+        const result = await task();
+        markWriteSyncSuccess(targetUid);
+        return result;
+      } catch (err) {
+        if (activeUidRef.current === targetUid) {
+          if (isPermissionDeniedError(err)) {
+            triggerPermissionRefreshOnce(targetUid);
+          }
+          setSyncStatus((prev) => ({
+            ...prev,
+            status: !isOnlineNavigator() ? 'offline' : 'error',
+            errorMessage: toArabicErrorMessage(err),
+          }));
+        }
+        throw err;
+      }
+    },
+    [markWriteSyncSuccess, triggerPermissionRefreshOnce]
+  );
+
+  const flushCalendarPlannerNow = useCallback(
+    async (targetUid: string): Promise<void> => {
+      if (calendarSyncTimerRef.current) {
+        window.clearTimeout(calendarSyncTimerRef.current);
+        calendarSyncTimerRef.current = null;
+      }
+      if (!targetUid || activeUidRef.current !== targetUid) return;
+      const snapshotToSave = calendarLatestRef.current;
+      const saveTs = localCalendarUpdatedAtRef.current || Date.now();
+      setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
+      inFlightCalendarSavesRef.current += 1;
+      try {
+        await saveCalendarPlannerCloud(targetUid, snapshotToSave, saveTs);
+        if (activeUidRef.current !== targetUid) return;
+        const remaining = removeMutation(targetUid, 'appState:calendarPlanner');
+        setSyncStatus((prev) => ({
+          ...prev,
+          status: remaining.length > 0 ? prev.status : 'synced',
+          pendingCount: remaining.length,
+          lastSyncedAt: new Date().toISOString(),
+          errorMessage: null,
+        }));
+      } catch (err) {
+        if (activeUidRef.current !== targetUid) return;
+        if (isPermissionDeniedError(err)) {
+          triggerPermissionRefreshOnce(targetUid);
+        }
+        const queue = enqueueMutation(targetUid, {
+          id: 'appState:calendarPlanner',
+          kind: 'calendar_planner_set',
+          payload: snapshotToSave as unknown as Record<string, unknown>,
+          clientUpdatedAt: saveTs,
+        });
+        setSyncStatus((prev) => ({
+          ...prev,
+          status: !isOnlineNavigator() ? 'offline' : 'error',
+          pendingCount: queue.length,
+          errorMessage: toArabicErrorMessage(err),
+        }));
+      } finally {
+        inFlightCalendarSavesRef.current = Math.max(0, inFlightCalendarSavesRef.current - 1);
+      }
+    },
+    [triggerPermissionRefreshOnce]
+  );
+
   const flushPendingQueue = useCallback(async () => {
     if (!uid) return;
     if (inFlightFlushRef.current) {
@@ -297,11 +397,11 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     const run = (async () => {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (!isOnlineNavigator()) {
         setSyncStatus((prev) => ({
           ...prev,
           status: 'offline',
-          pendingCount: getPendingMutations(uid).length,
+          pendingCount: getPendingCount(uid),
         }));
         return;
       }
@@ -382,7 +482,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           }
           setSyncStatus((prev) => ({
             ...prev,
-            status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+            status: !isOnlineNavigator() ? 'offline' : 'error',
             errorMessage: toArabicErrorMessage(err),
           }));
           return;
@@ -414,6 +514,9 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
 
     try {
+      if (calendarSyncTimerRef.current) {
+        await flushCalendarPlannerNow(uid);
+      }
       await flushPendingQueue();
       const [h, e, n, m, g, cloudBanner, cloudCalendar] = await Promise.all([
         fetchHabits(uid),
@@ -444,31 +547,39 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       });
 
       const pendingList = getPendingMutations(uid);
-      const hasPendingBanner = pendingList.some((m) => m.kind === 'hero_banner_set');
-      const hasPendingCalendar = pendingList.some((m) => m.kind === 'calendar_planner_set');
+      const hasPendingBanner = pendingList.some((item) => item.kind === 'hero_banner_set');
+      const hasPendingCalendar = pendingList.some((item) => item.kind === 'calendar_planner_set');
 
-      if (cloudBanner.exists) {
-        setHeroBanner(cloudBanner.banner);
-        persistSnapshot(uid, { heroBanner: cloudBanner.banner });
-      } else if (!hasPendingBanner && inFlightBannerSavesRef.current === 0) {
-        const defaultBanner: StoredHeroBanner = { mode: 'default' };
-        setHeroBanner(defaultBanner);
-        removeUserStoreKey(uid, HERO_BANNER_STORE_KEY);
+      if (!hasPendingBanner && inFlightBannerSavesRef.current === 0) {
+        if (cloudBanner.exists) {
+          localBannerUpdatedAtRef.current = cloudBanner.banner.updatedAt ?? Date.now();
+          setHeroBanner(cloudBanner.banner);
+          persistSnapshot(uid, { heroBanner: cloudBanner.banner });
+        } else {
+          localBannerUpdatedAtRef.current = 0;
+          const defaultBanner: StoredHeroBanner = { mode: 'default' };
+          setHeroBanner(defaultBanner);
+          removeUserStoreKey(uid, HERO_BANNER_STORE_KEY);
+        }
       }
 
-      if (cloudCalendar.exists) {
-        calendarLatestRef.current = cloudCalendar.store;
-        setCalendarPlanner(cloudCalendar.store);
-        persistSnapshot(uid, { calendarPlanner: cloudCalendar.store });
-      } else if (!hasPendingCalendar && inFlightCalendarSavesRef.current === 0 && !calendarSyncTimerRef.current) {
-        calendarLatestRef.current = EMPTY_CALENDAR_STORE;
-        setCalendarPlanner(EMPTY_CALENDAR_STORE);
-        clearCalendarPlannerStore(uid);
+      if (!hasPendingCalendar && inFlightCalendarSavesRef.current === 0 && !calendarSyncTimerRef.current) {
+        if (cloudCalendar.exists) {
+          localCalendarUpdatedAtRef.current = cloudCalendar.clientUpdatedAt;
+          calendarLatestRef.current = cloudCalendar.store;
+          setCalendarPlanner(cloudCalendar.store);
+          persistSnapshot(uid, { calendarPlanner: cloudCalendar.store });
+        } else {
+          localCalendarUpdatedAtRef.current = 0;
+          calendarLatestRef.current = EMPTY_CALENDAR_STORE;
+          setCalendarPlanner(EMPTY_CALENDAR_STORE);
+          clearCalendarPlannerStore(uid);
+        }
       }
 
       setSyncStatus({
-        status: 'synced',
-        pendingCount: getPendingMutations(uid).length,
+        status: getPendingCount(uid) > 0 ? 'idle' : 'synced',
+        pendingCount: getPendingCount(uid),
         lastSyncedAt: new Date().toISOString(),
         errorMessage: null,
       });
@@ -481,7 +592,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setError(msg);
       setSyncStatus((prev) => ({
         ...prev,
-        status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+        status: !isOnlineNavigator() ? 'offline' : 'error',
         errorMessage: msg,
       }));
     } finally {
@@ -489,7 +600,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setLoading(false);
       }
     }
-  }, [flushPendingQueue, persistSnapshot, triggerPermissionRefreshOnce, uid]);
+  }, [flushCalendarPlannerNow, flushPendingQueue, persistSnapshot, triggerPermissionRefreshOnce, uid]);
 
   // Real-time Firestore subscriptions across all user collections & synced app state
   useEffect(() => {
@@ -502,6 +613,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       permissionRefreshUidRef.current = null;
       inFlightBannerSavesRef.current = 0;
       inFlightCalendarSavesRef.current = 0;
+      localBannerUpdatedAtRef.current = 0;
       localCalendarUpdatedAtRef.current = 0;
       calendarLatestRef.current = EMPTY_CALENDAR_STORE;
       setHabits([]);
@@ -530,6 +642,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     inFlightBannerSavesRef.current = 0;
     inFlightCalendarSavesRef.current = 0;
+    localBannerUpdatedAtRef.current = cachedBanner.updatedAt ?? 0;
     localCalendarUpdatedAtRef.current = 0;
     calendarLatestRef.current = cachedCalendar;
 
@@ -553,7 +666,11 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       banner: false,
       calendar: false,
     };
-    const markSettled = (key: keyof typeof initialFlags) => {
+    const markSettled = (key: keyof typeof initialFlags, meta?: FirestoreSnapshotMeta) => {
+      // Wait for server confirmation if online cache returned initial empty state
+      if (meta?.fromCache && isOnlineNavigator() && !hasCachedData) {
+        return;
+      }
       if (initialFlags[key]) return;
       initialFlags[key] = true;
       settledCount += 1;
@@ -568,6 +685,12 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setLoading(true);
     }
 
+    const loaderFallbackTimer = window.setTimeout(() => {
+      if (activeUidRef.current === uid) {
+        setLoading(false);
+      }
+    }, 3500);
+
     void flushPendingQueue();
 
     const handleListenerError = (err: unknown) => {
@@ -580,19 +703,28 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setLoading(false);
       setSyncStatus((prev) => ({
         ...prev,
-        status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+        status: !isOnlineNavigator() ? 'offline' : 'error',
         errorMessage: msg,
       }));
     };
 
-    const markLiveSynced = () => {
+    const markLiveSynced = (meta?: FirestoreSnapshotMeta) => {
       if (activeUidRef.current !== uid) return;
+      if (meta?.fromCache || meta?.hasPendingWrites) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          status: !isOnlineNavigator() ? 'offline' : prev.status,
+          pendingCount: getPendingCount(uid),
+        }));
+        return;
+      }
       permissionRefreshUidRef.current = null;
       setError(null);
+      const pendingCount = getPendingCount(uid);
       setSyncStatus((prev) => ({
         ...prev,
-        status: getPendingMutations(uid).length > 0 ? prev.status : 'synced',
-        pendingCount: getPendingMutations(uid).length,
+        status: pendingCount > 0 ? prev.status : 'synced',
+        pendingCount,
         lastSyncedAt: new Date().toISOString(),
         errorMessage: null,
       }));
@@ -600,62 +732,72 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     const unsubHabits = subscribeHabits(
       uid,
-      (items) => {
+      (items, meta) => {
         if (activeUidRef.current !== uid) return;
-        setHabits(items);
-        persistSnapshot(uid, { habits: items });
-        markSettled('habits');
-        markLiveSynced();
+        if (!meta.fromCache || items.length > 0 || cachedHabits.length === 0) {
+          setHabits(items);
+          persistSnapshot(uid, { habits: items });
+        }
+        markSettled('habits', meta);
+        markLiveSynced(meta);
       },
       handleListenerError
     );
 
     const unsubEntries = subscribeHabitEntries(
       uid,
-      (items) => {
+      (items, meta) => {
         if (activeUidRef.current !== uid) return;
-        const merged = mergeEntriesWithPending(uid, items);
-        setEntries(merged);
-        persistSnapshot(uid, { entries: merged });
-        markSettled('entries');
-        markLiveSynced();
+        if (!meta.fromCache || items.length > 0 || cachedEntries.length === 0) {
+          const merged = mergeEntriesWithPending(uid, items);
+          setEntries(merged);
+          persistSnapshot(uid, { entries: merged });
+        }
+        markSettled('entries', meta);
+        markLiveSynced(meta);
       },
       handleListenerError
     );
 
     const unsubNotes = subscribeNotes(
       uid,
-      (items) => {
+      (items, meta) => {
         if (activeUidRef.current !== uid) return;
-        setNotes(items);
-        persistSnapshot(uid, { notes: items });
-        markSettled('notes');
-        markLiveSynced();
+        if (!meta.fromCache || items.length > 0 || cachedNotes.length === 0) {
+          setNotes(items);
+          persistSnapshot(uid, { notes: items });
+        }
+        markSettled('notes', meta);
+        markLiveSynced(meta);
       },
       handleListenerError
     );
 
     const unsubMetrics = subscribeDailyMetrics(
       uid,
-      (items) => {
+      (items, meta) => {
         if (activeUidRef.current !== uid) return;
-        const merged = mergeMetricsWithPending(uid, items);
-        setDailyMetrics(merged);
-        persistSnapshot(uid, { dailyMetrics: merged });
-        markSettled('metrics');
-        markLiveSynced();
+        if (!meta.fromCache || items.length > 0 || cachedMetrics.length === 0) {
+          const merged = mergeMetricsWithPending(uid, items);
+          setDailyMetrics(merged);
+          persistSnapshot(uid, { dailyMetrics: merged });
+        }
+        markSettled('metrics', meta);
+        markLiveSynced(meta);
       },
       handleListenerError
     );
 
     const unsubGoals = subscribeMonthlyGoals(
       uid,
-      (items) => {
+      (items, meta) => {
         if (activeUidRef.current !== uid) return;
-        setMonthlyGoals(items);
-        persistSnapshot(uid, { monthlyGoals: items });
-        markSettled('goals');
-        markLiveSynced();
+        if (!meta.fromCache || items.length > 0 || cachedGoals.length === 0) {
+          setMonthlyGoals(items);
+          persistSnapshot(uid, { monthlyGoals: items });
+        }
+        markSettled('goals', meta);
+        markLiveSynced(meta);
       },
       handleListenerError
     );
@@ -664,7 +806,8 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       uid,
       ({ exists, banner, fromCache, hasPendingWrites }) => {
         if (activeUidRef.current !== uid) return;
-        markSettled('banner');
+        const meta = { fromCache, hasPendingWrites };
+        markSettled('banner', meta);
         const hasPendingBanner = getPendingMutations(uid).some(
           (m) => m.kind === 'hero_banner_set'
         );
@@ -674,26 +817,31 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           hasPendingWrites,
           hasPendingMutation: hasPendingBanner,
           inFlightSaveCount: inFlightBannerSavesRef.current,
+          incomingClientUpdatedAt: banner.updatedAt,
+          localUpdatedAt: localBannerUpdatedAtRef.current,
         });
         if (resolution === 'ignore') return;
         if (resolution === 'reset_to_default') {
+          localBannerUpdatedAtRef.current = 0;
           setHeroBanner({ mode: 'default' });
           removeUserStoreKey(uid, HERO_BANNER_STORE_KEY);
-          markLiveSynced();
+          markLiveSynced(meta);
           return;
         }
+        localBannerUpdatedAtRef.current = banner.updatedAt ?? Date.now();
         setHeroBanner(banner);
         persistSnapshot(uid, { heroBanner: banner });
-        markLiveSynced();
+        markLiveSynced(meta);
       },
       handleListenerError
     );
 
     const unsubCalendar = subscribeCalendarPlannerCloud(
       uid,
-      ({ exists, store, fromCache, hasPendingWrites }) => {
+      ({ exists, store, clientUpdatedAt, fromCache, hasPendingWrites }) => {
         if (activeUidRef.current !== uid) return;
-        markSettled('calendar');
+        const meta = { fromCache, hasPendingWrites };
+        markSettled('calendar', meta);
         const hasPendingCalendar = getPendingMutations(uid).some(
           (m) => m.kind === 'calendar_planner_set'
         );
@@ -704,24 +852,29 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           hasPendingMutation: hasPendingCalendar,
           inFlightSaveCount:
             inFlightCalendarSavesRef.current + (calendarSyncTimerRef.current ? 1 : 0),
+          incomingClientUpdatedAt: clientUpdatedAt,
+          localUpdatedAt: localCalendarUpdatedAtRef.current,
         });
         if (resolution === 'ignore') return;
         if (resolution === 'reset_to_default') {
+          localCalendarUpdatedAtRef.current = 0;
           calendarLatestRef.current = EMPTY_CALENDAR_STORE;
           setCalendarPlanner(EMPTY_CALENDAR_STORE);
           clearCalendarPlannerStore(uid);
-          markLiveSynced();
+          markLiveSynced(meta);
           return;
         }
+        localCalendarUpdatedAtRef.current = clientUpdatedAt;
         calendarLatestRef.current = store;
         setCalendarPlanner(store);
         persistSnapshot(uid, { calendarPlanner: store });
-        markLiveSynced();
+        markLiveSynced(meta);
       },
       handleListenerError
     );
 
     return () => {
+      window.clearTimeout(loaderFallbackTimer);
       unsubHabits();
       unsubEntries();
       unsubNotes();
@@ -760,113 +913,133 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const onOffline = () => {
       setSyncStatus((prev) => ({ ...prev, status: 'offline' }));
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (calendarSyncTimerRef.current !== null) {
+          void flushCalendarPlannerNow(uid);
+        }
+      } else if (document.visibilityState === 'visible' && isOnlineNavigator()) {
+        void flushPendingQueue();
+      }
+    };
+    const onPageHide = () => {
+      if (calendarSyncTimerRef.current !== null) {
+        void flushCalendarPlannerNow(uid);
+      }
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
     };
-  }, [flushPendingQueue, uid]);
+  }, [flushCalendarPlannerNow, flushPendingQueue, uid]);
 
   const updateHeroBanner = useCallback(
-    (next: StoredHeroBanner) => {
-      const clientUpdatedAt = Date.now();
+    async (next: StoredHeroBanner): Promise<void> => {
+      const clientUpdatedAt = Math.max(Date.now(), localBannerUpdatedAtRef.current + 1);
+      localBannerUpdatedAtRef.current = clientUpdatedAt;
       const stamped: StoredHeroBanner = { ...next, updatedAt: clientUpdatedAt };
       setHeroBanner(stamped);
       if (!uid) return;
 
       persistSnapshot(uid, { heroBanner: stamped });
-      setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
+      enqueueMutation(uid, {
+        id: 'appState:heroBanner',
+        kind: 'hero_banner_set',
+        payload: stamped as unknown as Record<string, unknown>,
+        clientUpdatedAt,
+      });
+      setSyncStatus((prev) => ({
+        ...prev,
+        status: 'syncing',
+        pendingCount: getPendingCount(uid),
+        errorMessage: null,
+      }));
       inFlightBannerSavesRef.current += 1;
 
-      void saveHeroBannerCloud(uid, stamped, clientUpdatedAt)
-        .then(() => {
-          if (activeUidRef.current !== uid) return;
-          const remaining = removeMutation(uid, 'appState:heroBanner');
+      try {
+        await saveHeroBannerCloud(uid, stamped, clientUpdatedAt);
+        if (activeUidRef.current !== uid) return;
+        const remaining = removeMutation(uid, 'appState:heroBanner');
+        setSyncStatus((prev) => ({
+          ...prev,
+          status: remaining.length > 0 ? prev.status : 'synced',
+          pendingCount: remaining.length,
+          lastSyncedAt: new Date().toISOString(),
+          errorMessage: null,
+        }));
+      } catch (err) {
+        if (activeUidRef.current !== uid) return;
+        if (isPermissionDeniedError(err)) {
+          triggerPermissionRefreshOnce(uid);
           setSyncStatus((prev) => ({
             ...prev,
-            status: 'synced',
-            pendingCount: remaining.length,
-            lastSyncedAt: new Date().toISOString(),
-            errorMessage: null,
-          }));
-        })
-        .catch((err) => {
-          if (activeUidRef.current !== uid) return;
-          const queue = enqueueMutation(uid, {
-            id: 'appState:heroBanner',
-            kind: 'hero_banner_set',
-            payload: stamped as unknown as Record<string, unknown>,
-            clientUpdatedAt,
-          });
-          setSyncStatus((prev) => ({
-            ...prev,
-            status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
-            pendingCount: queue.length,
+            status: 'error',
             errorMessage: toArabicErrorMessage(err),
           }));
-        })
-        .finally(() => {
-          inFlightBannerSavesRef.current = Math.max(0, inFlightBannerSavesRef.current - 1);
-        });
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('يتجاوز الحد')) {
+          removeMutation(uid, 'appState:heroBanner');
+          setSyncStatus((prev) => ({
+            ...prev,
+            status: 'error',
+            pendingCount: getPendingCount(uid),
+            errorMessage: msg,
+          }));
+          throw err;
+        }
+        const queue = getPendingMutations(uid);
+        setSyncStatus((prev) => ({
+          ...prev,
+          status: !isOnlineNavigator() ? 'offline' : 'error',
+          pendingCount: queue.length,
+          errorMessage: toArabicErrorMessage(err),
+        }));
+      } finally {
+        inFlightBannerSavesRef.current = Math.max(0, inFlightBannerSavesRef.current - 1);
+      }
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, triggerPermissionRefreshOnce, uid]
   );
 
   const updateCalendarPlanner = useCallback(
     (updater: (prev: CalendarPlannerStore) => CalendarPlannerStore) => {
       const next = updater(calendarLatestRef.current);
       calendarLatestRef.current = next;
-      const clientUpdatedAt = Date.now();
+      const clientUpdatedAt = Math.max(Date.now(), localCalendarUpdatedAtRef.current + 1);
       localCalendarUpdatedAtRef.current = clientUpdatedAt;
       setCalendarPlanner(next);
 
       if (!uid) return;
       persistSnapshot(uid, { calendarPlanner: next });
+      const queue = enqueueMutation(uid, {
+        id: 'appState:calendarPlanner',
+        kind: 'calendar_planner_set',
+        payload: next as unknown as Record<string, unknown>,
+        clientUpdatedAt,
+      });
+      setSyncStatus((prev) => ({
+        ...prev,
+        status: 'syncing',
+        pendingCount: queue.length,
+        errorMessage: null,
+      }));
 
       if (calendarSyncTimerRef.current) {
         window.clearTimeout(calendarSyncTimerRef.current);
       }
       calendarSyncTimerRef.current = window.setTimeout(() => {
-        calendarSyncTimerRef.current = null;
-        if (activeUidRef.current !== uid) return;
-        const snapshotToSave = calendarLatestRef.current;
-        const saveTs = localCalendarUpdatedAtRef.current || Date.now();
-        setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
-        inFlightCalendarSavesRef.current += 1;
-        void saveCalendarPlannerCloud(uid, snapshotToSave, saveTs)
-          .then(() => {
-            if (activeUidRef.current !== uid) return;
-            const remaining = removeMutation(uid, 'appState:calendarPlanner');
-            setSyncStatus((prev) => ({
-              ...prev,
-              status: 'synced',
-              pendingCount: remaining.length,
-              lastSyncedAt: new Date().toISOString(),
-              errorMessage: null,
-            }));
-          })
-          .catch((err) => {
-            if (activeUidRef.current !== uid) return;
-            const queue = enqueueMutation(uid, {
-              id: 'appState:calendarPlanner',
-              kind: 'calendar_planner_set',
-              payload: snapshotToSave as unknown as Record<string, unknown>,
-              clientUpdatedAt: saveTs,
-            });
-            setSyncStatus((prev) => ({
-              ...prev,
-              status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
-              pendingCount: queue.length,
-              errorMessage: toArabicErrorMessage(err),
-            }));
-          })
-          .finally(() => {
-            inFlightCalendarSavesRef.current = Math.max(0, inFlightCalendarSavesRef.current - 1);
-          });
+        void flushCalendarPlannerNow(uid);
       }, 280);
     },
-    [persistSnapshot, uid]
+    [flushCalendarPlannerNow, persistSnapshot, uid]
   );
 
   const addHabit = useCallback(
@@ -874,7 +1047,9 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (!uid) return;
       const nextSortOrder =
         habits.length > 0 ? Math.max(...habits.map((h) => h.sortOrder)) + 1 : 0;
-      const created = await createHabit(uid, values, nextSortOrder);
+      const created = await runTrackedMutation(uid, () =>
+        createHabit(uid, values, nextSortOrder)
+      );
       if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         if (prev.some((h) => h.id === created.id)) return prev;
@@ -883,13 +1058,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [habits, persistSnapshot, uid]
+    [habits, persistSnapshot, runTrackedMutation, uid]
   );
 
   const editHabit = useCallback(
     async (habitId: string, values: HabitFormValues) => {
       if (!uid) return;
-      await updateHabit(uid, habitId, values);
+      await runTrackedMutation(uid, () => updateHabit(uid, habitId, values));
       if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.map((h) =>
@@ -907,13 +1082,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const setHabitArchived = useCallback(
     async (habitId: string, archived: boolean) => {
       if (!uid) return;
-      await toggleHabitArchive(uid, habitId, archived);
+      await runTrackedMutation(uid, () => toggleHabitArchive(uid, habitId, archived));
       if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.map((h) => (h.id === habitId ? { ...h, archived } : h));
@@ -921,13 +1096,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const setHabitMain = useCallback(
     async (habitId: string, isMain: boolean) => {
       if (!uid) return;
-      await toggleHabitMain(uid, habitId, isMain);
+      await runTrackedMutation(uid, () => toggleHabitMain(uid, habitId, isMain));
       if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.map((h) => (h.id === habitId ? { ...h, isMain } : h));
@@ -935,13 +1110,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const setHabitColor = useCallback(
     async (habitId: string, color: HabitColor) => {
       if (!uid) return;
-      await updateHabitColor(uid, habitId, color);
+      await runTrackedMutation(uid, () => updateHabitColor(uid, habitId, color));
       if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.map((h) => (h.id === habitId ? { ...h, color } : h));
@@ -949,7 +1124,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const moveHabitOrder = useCallback(
@@ -976,15 +1151,15 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
 
-      await reorderHabits(uid, orderedIds);
+      await runTrackedMutation(uid, () => reorderHabits(uid, orderedIds));
     },
-    [habits, persistSnapshot, uid]
+    [habits, persistSnapshot, runTrackedMutation, uid]
   );
 
   const removeHabit = useCallback(
     async (habitId: string) => {
       if (!uid) return;
-      await deleteHabitWithEntries(uid, habitId);
+      await runTrackedMutation(uid, () => deleteHabitWithEntries(uid, habitId));
       if (activeUidRef.current !== uid) return;
       setHabits((prev) => {
         const next = prev.filter((h) => h.id !== habitId);
@@ -997,7 +1172,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const toggleEntryStatus = useCallback(
@@ -1045,13 +1220,16 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const remaining = removeMutation(uid, `entry:${entryId}`);
         setSyncStatus((prev) => ({
           ...prev,
-          status: 'synced',
+          status: remaining.length > 0 ? prev.status : 'synced',
           pendingCount: remaining.length,
           lastSyncedAt: new Date().toISOString(),
           errorMessage: null,
         }));
       } catch (err) {
         if (activeUidRef.current !== uid) return;
+        if (isPermissionDeniedError(err)) {
+          triggerPermissionRefreshOnce(uid);
+        }
         const queue = enqueueMutation(uid, {
           id: `entry:${entryId}`,
           kind: targetStatus === null ? 'habit_entry_delete' : 'habit_entry_set',
@@ -1061,21 +1239,21 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               : { habitId, dateKey, status: targetStatus, alreadyExists: Boolean(existing) },
           clientUpdatedAt: Date.now(),
         });
-        setSyncStatus({
-          status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+        setSyncStatus((prev) => ({
+          status: !isOnlineNavigator() ? 'offline' : 'error',
           pendingCount: queue.length,
-          lastSyncedAt: syncStatus.lastSyncedAt,
+          lastSyncedAt: prev.lastSyncedAt,
           errorMessage: toArabicErrorMessage(err),
-        });
+        }));
       }
     },
-    [entries, persistSnapshot, syncStatus.lastSyncedAt, uid]
+    [entries, persistSnapshot, triggerPermissionRefreshOnce, uid]
   );
 
   const addNote = useCallback(
     async (payload: { title: string; content: string; dateKey: string }) => {
       if (!uid) throw new Error('يرجى تسجيل الدخول أولًا.');
-      const created = await createNote(uid, payload);
+      const created = await runTrackedMutation(uid, () => createNote(uid, payload));
       if (activeUidRef.current !== uid) return created;
       setNotes((prev) => {
         if (prev.some((n) => n.id === created.id)) return prev;
@@ -1087,13 +1265,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       });
       return created;
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const editNote = useCallback(
     async (noteId: string, payload: { title: string; content: string; dateKey: string }) => {
       if (!uid) return;
-      await updateNote(uid, noteId, payload);
+      await runTrackedMutation(uid, () => updateNote(uid, noteId, payload));
       if (activeUidRef.current !== uid) return;
       setNotes((prev) => {
         const next = prev.map((n) =>
@@ -1111,13 +1289,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const removeNote = useCallback(
     async (noteId: string) => {
       if (!uid) return;
-      await deleteNote(uid, noteId);
+      await runTrackedMutation(uid, () => deleteNote(uid, noteId));
       if (activeUidRef.current !== uid) return;
       setNotes((prev) => {
         const next = prev.filter((n) => n.id !== noteId);
@@ -1125,7 +1303,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const saveDailyReflection = useCallback(
@@ -1175,13 +1353,16 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const remaining = removeMutation(uid, `metric:${dateKey}`);
         setSyncStatus((prev) => ({
           ...prev,
-          status: 'synced',
+          status: remaining.length > 0 ? prev.status : 'synced',
           pendingCount: remaining.length,
           lastSyncedAt: new Date().toISOString(),
           errorMessage: null,
         }));
       } catch (err) {
         if (activeUidRef.current !== uid) return;
+        if (isPermissionDeniedError(err)) {
+          triggerPermissionRefreshOnce(uid);
+        }
         const queue = enqueueMutation(uid, {
           id: `metric:${dateKey}`,
           kind: 'daily_metric_upsert',
@@ -1196,22 +1377,24 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           },
           clientUpdatedAt: Date.now(),
         });
-        setSyncStatus({
-          status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+        setSyncStatus((prev) => ({
+          status: !isOnlineNavigator() ? 'offline' : 'error',
           pendingCount: queue.length,
-          lastSyncedAt: syncStatus.lastSyncedAt,
+          lastSyncedAt: prev.lastSyncedAt,
           errorMessage: toArabicErrorMessage(err),
-        });
+        }));
         throw err;
       }
     },
-    [dailyMetrics, persistSnapshot, syncStatus.lastSyncedAt, uid]
+    [dailyMetrics, persistSnapshot, triggerPermissionRefreshOnce, uid]
   );
 
   const addGoal = useCallback(
     async (monthKey: string, title: string) => {
       if (!uid) return;
-      const created = await createMonthlyGoal(uid, monthKey, title);
+      const created = await runTrackedMutation(uid, () =>
+        createMonthlyGoal(uid, monthKey, title)
+      );
       if (activeUidRef.current !== uid) return;
       setMonthlyGoals((prev) => {
         if (prev.some((g) => g.id === created.id)) return prev;
@@ -1220,13 +1403,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const editGoal = useCallback(
     async (goalId: string, updates: { title?: string; completed?: boolean }) => {
       if (!uid) return;
-      await updateMonthlyGoal(uid, goalId, updates);
+      await runTrackedMutation(uid, () => updateMonthlyGoal(uid, goalId, updates));
       if (activeUidRef.current !== uid) return;
       setMonthlyGoals((prev) => {
         const next = prev.map((g) =>
@@ -1243,13 +1426,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const removeGoal = useCallback(
     async (goalId: string) => {
       if (!uid) return;
-      await deleteMonthlyGoal(uid, goalId);
+      await runTrackedMutation(uid, () => deleteMonthlyGoal(uid, goalId));
       if (activeUidRef.current !== uid) return;
       setMonthlyGoals((prev) => {
         const next = prev.filter((g) => g.id !== goalId);
@@ -1257,7 +1440,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
     },
-    [persistSnapshot, uid]
+    [persistSnapshot, runTrackedMutation, uid]
   );
 
   const value = useMemo<MindraDataContextValue>(

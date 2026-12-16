@@ -72,20 +72,29 @@ export async function fetchHabits(uid: string): Promise<Habit[]> {
   }
 }
 
+export interface FirestoreSnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
 export function subscribeHabits(
   uid: string,
-  onData: (habits: Habit[]) => void,
+  onData: (habits: Habit[], meta: FirestoreSnapshotMeta) => void,
   onError?: (error: unknown) => void
 ): () => void {
   if (!db) return () => {};
   const q = query(collection(db, 'users', uid, 'habits'), where('userId', '==', uid));
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snap) => {
       const items = snap.docs
         .map((d) => mapHabitDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' })))
         .sort((a, b) => a.sortOrder - b.sortOrder);
-      onData(items);
+      onData(items, {
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      });
     },
     (error) => {
       onError?.(error);
@@ -300,18 +309,23 @@ export async function fetchAllHabitEntries(uid: string): Promise<HabitEntry[]> {
 
 export function subscribeHabitEntries(
   uid: string,
-  onData: (entries: HabitEntry[]) => void,
+  onData: (entries: HabitEntry[], meta: FirestoreSnapshotMeta) => void,
   onError?: (error: unknown) => void
 ): () => void {
   if (!db) return () => {};
   const q = query(collection(db, 'users', uid, 'habitEntries'), where('userId', '==', uid));
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snap) => {
       onData(
         snap.docs.map((d) =>
           mapHabitEntryDoc(d.id, uid, d.data({ serverTimestamps: 'estimate' }))
-        )
+        ),
+        {
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        }
       );
     },
     (error) => {

@@ -6,12 +6,6 @@
   "storage": {
     "rules": "storage.rules"
   },
-  "functions": [
-    {
-      "source": "functions",
-      "codebase": "default"
-    }
-  ],
   "hosting": {
     "public": "dist",
     "ignore": [
@@ -30,10 +24,6 @@
     "auth": {
       "host": "127.0.0.1",
       "port": 9099
-    },
-    "functions": {
-      "host": "127.0.0.1",
-      "port": 5001
     },
     "firestore": {
       "host": "127.0.0.1",

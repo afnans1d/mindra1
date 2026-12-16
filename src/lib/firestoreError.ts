@@ -59,8 +59,9 @@ export function handleFirestoreError(
 export function toArabicErrorMessage(error: unknown): string {
   if (error instanceof AccountDeletionStageError) {
     const stageLabel = DELETION_STAGE_LABELS[error.stage]?.ar || error.stage;
-    if (error.message && error.message.trim().length > 0) {
-      return `فشل حذف الحساب في مرحلة «${stageLabel}»: ${error.message}`;
+    const rawMsg = (error.message || '').trim();
+    if (rawMsg.length > 0) {
+      return `فشل حذف الحساب في مرحلة «${stageLabel}»: ${rawMsg}`;
     }
     return `فشل حذف الحساب في مرحلة «${stageLabel}» (${error.code || 'error'}).`;
   }
@@ -113,22 +114,13 @@ export function toArabicErrorMessage(error: unknown): string {
     return 'لأسباب أمنية، يرجى إعادة تسجيل الدخول حديثًا ثم تنفيذ حذف الحساب.';
   }
   if (code.includes('auth/unresolved-deletion-state')) {
-    return 'توجد عملية حذف حساب سابقة غير محسومة لهذا البريد الإلكتروني. يجب استكمالها وإغلاقها قبل إعادة التسجيل أو استخدام البريد.';
-  }
-  if (code.includes('deletion-record/already-closed')) {
-    return 'تم إغلاق سجل عملية الحذف مسبقًا ولا يمكن إعادة استخدامه.';
+    return 'توجد عملية حذف حساب جارية أو غير مكتملة لهذا الحساب. استكمل الحذف أولًا قبل استخدام الحساب.';
   }
   if (code.includes('firestore/delete-incomplete')) {
-    return 'تعذر استكمال حذف جميع بيانات الحساب السحابية؛ بقي جزء من البيانات محفوظًا، لذا لم يتم إغلاق عملية الحذف.';
+    return 'تعذر استكمال حذف جميع بيانات الحساب السحابية؛ بقي جزء من البيانات محفوظًا، لذا لم يُحذف حساب المصادقة.';
   }
   if (code.includes('storage/delete-incomplete')) {
-    return 'تعذر استكمال حذف جميع ملفات الحساب من التخزين السحابي؛ لا تزال بعض الملفات موجودة، لذا لم يتم إغلاق عملية الحذف.';
-  }
-  if (code.includes('deletion-lock/uid-mismatch') || code.includes('deletion-lock/email-mismatch')) {
-    return 'أقفال الحذف النشطة مفقودة أو لا تطابق العملية الحالية؛ تم رفض إغلاق سجل الحذف حفاظًا على سلامة الحساب.';
-  }
-  if (code.includes('functions/unavailable') || raw.includes('functions/unavailable')) {
-    return 'خدمة التحقق الخادمية غير متاحة حاليًا. تعذر إتمام العملية حرصًا على أمان الحساب.';
+    return 'تعذر استكمال حذف جميع ملفات الحساب؛ لا تزال بعض الملفات موجودة.';
   }
   if (raw.toLowerCase().includes('quota exceeded')) {
     return 'تم بلوغ الحصة المجانية اليومية لخطة Spark. تتجدد الحصة في اليوم التالي.';
@@ -138,7 +130,7 @@ export function toArabicErrorMessage(error: unknown): string {
   }
   if (raw.includes('Missing or insufficient permissions') || code.includes('permission-denied')) {
     if (auth?.currentUser?.emailVerified) {
-      return 'رفضت قاعدة البيانات العملية لعدم تحديث الصلاحيات على خادم Firebase؛ يرجى نشر ملف firestore.rules المحدّث.';
+      return 'رفضت قاعدة البيانات العملية؛ تحقّق من حالة الحساب أو صلاحيات قواعد Firestore.';
     }
     return 'لا تملك صلاحية تنفيذ هذه العملية أو لم يتم تأكيد البريد الإلكتروني بعد.';
   }
