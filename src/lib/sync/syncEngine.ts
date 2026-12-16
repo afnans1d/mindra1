@@ -37,8 +37,21 @@ export function enqueueMutation(uid: string, mutation: PendingMutation): Pending
   return next;
 }
 
-export function removeMutation(uid: string, id: string): PendingMutation[] {
-  const next = getPendingMutations(uid).filter((item) => item.id !== id);
+export function removeMutation(
+  uid: string,
+  id: string,
+  expectedClientUpdatedAt?: number
+): PendingMutation[] {
+  const next = getPendingMutations(uid).filter((item) => {
+    if (item.id !== id) return true;
+    if (
+      typeof expectedClientUpdatedAt === 'number' &&
+      item.clientUpdatedAt > expectedClientUpdatedAt
+    ) {
+      return true;
+    }
+    return false;
+  });
   writeUserStore(uid, QUEUE_KEY, next);
   return next;
 }

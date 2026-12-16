@@ -50,8 +50,8 @@ export const DELETION_STAGE_LABELS: Record<DeletionStageKey, { ar: string; en: s
     en: 'Cloud Firestore data deletion',
   },
   storage: {
-    ar: 'فحص وحذف ملفات Storage',
-    en: 'Storage cleanup check',
+    ar: 'التحقق من خلو الحساب من روابط Storage القديمة',
+    en: 'Legacy Storage reference verification',
   },
   auth: {
     ar: 'حذف حساب المصادقة (Firebase Auth)',

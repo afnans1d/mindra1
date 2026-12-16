@@ -45,11 +45,13 @@ import {
   type DeletionStageKey,
 } from '../lib/accountDeletionState';
 import {
+  assertNoLegacyStorageReferences,
   auth,
   db,
-  deleteUserStorageFiles,
   ensureFirestoreOnline,
+  findLegacyStorageReferences,
   googleProvider,
+  type LegacyStorageReferenceMatch,
 } from '../lib/firebase';
 import {
   acquireOrAdvanceUidDeletionLock,
@@ -578,10 +580,11 @@ function cloneDeletionState(state: AccountDeletionState): AccountDeletionState {
  * 1. Check online state & notify data layer to stop background writes/timers immediately.
  * 2. Re-authenticate upfront using the original sign-in provider.
  * 3. Create/advance UID-scoped Firestore deletion lock (`users/{uid}/accountDeletion/state`).
- * 4. Drain all 7 managed user Firestore subcollections in <=400-doc batches, verify empty, delete `/users/{uid}`, and mark lock `cloud_deleted`.
- * 5. Clean user Storage files if Storage is configured/used (never blocks on unprovisioned Spark Storage when no files exist).
- * 6. Delete `users/{uid}/accountDeletion/state` (allowed only after `/users/{uid}` is deleted), then delete Firebase Auth user (`deleteUser`).
- * 7. Wipe & verify local browser storage/IndexedDB/Caches and sign out cleanly.
+ * 4. Fail-closed check for any legacy Firebase Storage URLs before deleting cloud data.
+ * 5. Drain all 7 managed user Firestore subcollections in <=400-doc batches, verify empty, delete `/users/{uid}`, and mark lock `cloud_deleted`.
+ * 6. Re-verify zero legacy Storage URLs in active session before closing Auth.
+ * 7. Delete `users/{uid}/accountDeletion/state` (allowed only after `/users/{uid}` is deleted), then delete Firebase Auth user (`deleteUser`).
+ * 8. Wipe & verify local browser storage/IndexedDB/Caches and sign out cleanly.
  */
 export async function executeAccountDeletionPipeline(
   deps: AccountDeletionPipelineDeps
@@ -685,30 +688,37 @@ export async function executeAccountDeletionPipeline(
     } catch (err) {
       const failAt = new Date().toISOString();
       const { code, message } = extractDeletionErrorInfo(err);
+      const reportedStage =
+        err instanceof AccountDeletionStageError && code === 'storage/legacy-files-present-spark'
+          ? err.stage
+          : stage;
       state.status = 'failed';
-      state.failedStage = stage;
+      state.failedStage = reportedStage;
       state.lastErrorCode = code;
       state.lastErrorMessage = message;
       state.updatedAt = failAt;
-      state.stages[stage] = 'failed';
+      if (reportedStage !== stage && state.stages[stage] === 'running') {
+        state.stages[stage] = 'pending';
+      }
+      state.stages[reportedStage] = 'failed';
       state.history.push({
-        stage,
+        stage: reportedStage,
         status: 'failed',
         at: failAt,
         errorCode: code,
         errorMessage: message,
       });
-      persistBestEffortOnError(state, stage);
+      persistBestEffortOnError(state, reportedStage);
 
-      if (err instanceof AccountDeletionStageError && err.stage === stage) {
+      if (err instanceof AccountDeletionStageError && err.stage === reportedStage) {
         throw new AccountDeletionStageError(
-          stage,
+          reportedStage,
           err.code,
           err.message,
           cloneDeletionState(state)
         );
       }
-      throw new AccountDeletionStageError(stage, code, message, cloneDeletionState(state));
+      throw new AccountDeletionStageError(reportedStage, code, message, cloneDeletionState(state));
     }
 
     const doneAt = new Date().toISOString();
@@ -856,6 +866,52 @@ const ALL_USER_MANAGED_SUBCOLLECTIONS = [
   'devices',
 ] as const;
 
+export function inspectAccountLegacyStorageReferences(params: {
+  authPhotoUrl?: string | null;
+  userDocData?: Record<string, unknown> | null;
+  bannerDocData?: Record<string, unknown> | null;
+}): LegacyStorageReferenceMatch[] {
+  return findLegacyStorageReferences([
+    { field: 'auth.photoURL', value: params.authPhotoUrl },
+    { field: 'users.photoURL', value: params.userDocData?.photoURL },
+    { field: 'appState.heroBanner.dataUrl', value: params.bannerDocData?.dataUrl },
+    { field: 'appState.heroBanner.imageUrl', value: params.bannerDocData?.imageUrl },
+    { field: 'appState.heroBanner.storageUrl', value: params.bannerDocData?.storageUrl },
+  ]);
+}
+
+async function verifyNoLegacyStorageReferencesOnServer(
+  uid: string,
+  authPhotoUrl: string | null | undefined,
+  stage: 'permissionCheck' | 'storage'
+): Promise<void> {
+  const candidates: {
+    authPhotoUrl?: string | null;
+    userDocData?: Record<string, unknown> | null;
+    bannerDocData?: Record<string, unknown> | null;
+  } = {
+    authPhotoUrl,
+  };
+
+  if (db) {
+    const [userSnap, bannerSnap] = await Promise.all([
+      getDocFromServer(doc(db, 'users', uid)),
+      getDocFromServer(doc(db, 'users', uid, 'appState', 'heroBanner')),
+    ]);
+    candidates.userDocData = userSnap.exists()
+      ? (userSnap.data() as Record<string, unknown>)
+      : null;
+    candidates.bannerDocData = bannerSnap.exists()
+      ? (bannerSnap.data() as Record<string, unknown>)
+      : null;
+  }
+
+  const legacyMatches = inspectAccountLegacyStorageReferences(candidates);
+  assertNoLegacyStorageReferences(legacyMatches, stage);
+}
+
+const DETERMINISTIC_APP_STATE_KEYS = ['heroBanner', 'calendarPlanner'] as const;
+
 async function deleteAllUserCloudDataFromServer(uid: string): Promise<void> {
   if (!db) {
     throw new Error('قاعدة البيانات غير مهيأة بعد.');
@@ -899,6 +955,25 @@ async function deleteAllUserCloudDataFromServer(uid: string): Promise<void> {
           'firestore/delete-incomplete',
           `تبقّت مستندات في المجموعة (${colPath}) بعد تنفيذ الحذف.`
         );
+      }
+
+      // Direct verification & cleanup for deterministic appState keys even if legacy docs lacked userId
+      if (colName === 'appState') {
+        for (const stateKey of DETERMINISTIC_APP_STATE_KEYS) {
+          const stateRef = doc(database, 'users', uid, 'appState', stateKey);
+          const stateSnap = await getDocFromServer(stateRef);
+          if (stateSnap.exists()) {
+            await deleteDoc(stateRef);
+            const recheckSnap = await getDocFromServer(stateRef);
+            if (recheckSnap.exists()) {
+              throw new AccountDeletionStageError(
+                'firestore',
+                'firestore/delete-incomplete',
+                `تبقّى مستند الحالة (users/${uid}/appState/${stateKey}) بعد تنفيذ الحذف.`
+              );
+            }
+          }
+        }
       }
     } catch (error) {
       if (error instanceof AccountDeletionStageError) throw error;
@@ -1003,6 +1078,8 @@ export async function deleteUserAccountAndData(
 
       try {
         if (resolvedShouldDeleteCloud) {
+          // Fail-closed BEFORE deleting Firestore docs if any legacy Firebase Storage URL exists in Auth/Firestore
+          await verifyNoLegacyStorageReferencesOnServer(uid, activeUser.photoURL, 'storage');
           await deleteAllUserCloudDataFromServer(uid);
         }
         await updateUidDeletionLockProgress(uid, {
@@ -1013,8 +1090,9 @@ export async function deleteUserAccountAndData(
         const info = extractDeletionErrorInfo(err);
         await updateUidDeletionLockProgress(uid, {
           status: 'failed',
-          phase: 'firestore',
-          failedStage: 'firestore',
+          phase: err instanceof AccountDeletionStageError && err.stage === 'storage' ? 'storage' : 'firestore',
+          failedStage:
+            err instanceof AccountDeletionStageError && err.stage === 'storage' ? 'storage' : 'firestore',
           lastErrorCode: info.code,
           lastErrorMessage: info.message,
         }).catch(() => {});
@@ -1022,7 +1100,11 @@ export async function deleteUserAccountAndData(
       }
     },
     deleteStorageFiles: async () => {
-      await deleteUserStorageFiles(uid, activeUser.photoURL);
+      // Fail-closed check: never consider Storage deleted or complete account deletion if legacy Firebase Storage URLs exist
+      assertNoLegacyStorageReferences(
+        inspectAccountLegacyStorageReferences({ authPhotoUrl: activeUser.photoURL }),
+        'storage'
+      );
       if (activeUser.emailVerified && db) {
         await updateUidDeletionLockProgress(uid, {
           status: 'cloud_deleted',

@@ -661,9 +661,10 @@ describe('Firestore config & rules static contract', () => {
     expect(rules.match(/isValidPreferences\(/g)?.length).toBe(3);
   });
 
-  it('wires hardened storage.rules in firebase.json scoped strictly to verified user/{userId} files', () => {
+  it('removes storage deploy from firebase.json while keeping storage.rules purely as a reference file', () => {
     const firebaseJson = JSON.parse(fs.readFileSync(FIREBASE_JSON_PATH, 'utf8'));
-    expect(firebaseJson.storage?.rules).toBe('storage.rules');
+    expect(firebaseJson.storage).toBeUndefined();
+    expect(firebaseJson.emulators?.storage).toBeUndefined();
 
     const storageRulesPath = path.join(ROOT, 'storage.rules');
     expect(fs.existsSync(storageRulesPath)).toBe(true);

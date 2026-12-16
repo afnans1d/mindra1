@@ -7,21 +7,12 @@ import {
   initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
-import {
-  deleteObject,
-  getStorage,
-  listAll,
-  ref as storageRef,
-  type FirebaseStorage,
-  type StorageReference,
-} from 'firebase/storage';
 import { AccountDeletionStageError } from './accountDeletionState';
 
 interface FirebaseAppletConfigFile {
   apiKey?: string;
   authDomain?: string;
   projectId?: string;
-  storageBucket?: string;
   messagingSenderId?: string;
   appId?: string;
   measurementId?: string;
@@ -56,7 +47,6 @@ const firebaseConfig = {
   apiKey: fileConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
   authDomain: fileConfig.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
   projectId: resolvedProjectId,
-  storageBucket: fileConfig.storageBucket || import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   messagingSenderId:
     fileConfig.messagingSenderId || import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
   appId: fileConfig.appId || import.meta.env.VITE_FIREBASE_APP_ID || '',
@@ -78,7 +68,6 @@ export const firebaseFirestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
-let storageInstance: FirebaseStorage | null = null;
 let googleProviderInstance: GoogleAuthProvider | null = null;
 
 function createFirestoreInstance(app: FirebaseApp, databaseId: string): Firestore {
@@ -95,13 +84,6 @@ if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   authInstance = getAuth(appInstance);
   dbInstance = createFirestoreInstance(appInstance, firebaseConfig.firestoreDatabaseId);
-  if (firebaseConfig.storageBucket) {
-    try {
-      storageInstance = getStorage(appInstance);
-    } catch {
-      storageInstance = null;
-    }
-  }
 
   googleProviderInstance = new GoogleAuthProvider();
   googleProviderInstance.setCustomParameters({ prompt: 'select_account' });
@@ -110,178 +92,82 @@ if (isFirebaseConfigured) {
 export const app = appInstance;
 export const auth = authInstance;
 export const db = dbInstance;
-export const storage = storageInstance;
 export const googleProvider = googleProviderInstance;
 
-function getStorageErrorCode(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    return String((error as { code?: unknown }).code || '').toLowerCase();
-  }
-  return '';
+export interface LegacyStorageReferenceMatch {
+  field: string;
+  url: string;
 }
 
-export function isStorageNotFoundError(error: unknown): boolean {
-  const code = getStorageErrorCode(error);
-  return code === 'storage/object-not-found' || code.endsWith('/object-not-found');
+/**
+ * Detects whether a URL/URI points to Firebase Cloud Storage (gs://, firebasestorage.googleapis.com,
+ * or *.firebasestorage.app). Returns false for inline data:image/* banners and Google OAuth avatars
+ * (e.g. lh3.googleusercontent.com).
+ */
+export function isFirebaseStorageUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/^gs:\/\//i.test(trimmed)) return true;
+  if (trimmed.startsWith('data:')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'firebasestorage.googleapis.com' ||
+      host === 'firebasestorage.app' ||
+      host.endsWith('.firebasestorage.app')
+    );
+  } catch {
+    const lower = trimmed.toLowerCase();
+    return (
+      lower.includes('firebasestorage.googleapis.com') ||
+      lower.includes('.firebasestorage.app')
+    );
+  }
 }
 
 export function hasUserStorageFileReference(
-  photoUrl: string | null | undefined,
-  uid: string
+  url: string | null | undefined,
+  uid?: string
 ): boolean {
-  if (!photoUrl || !uid) return false;
-  return (
-    (photoUrl.includes('firebasestorage.googleapis.com') || photoUrl.startsWith('gs://')) &&
-    (photoUrl.includes(`/users/${uid}`) || photoUrl.includes(`users%2F${uid}`))
+  if (!isFirebaseStorageUrl(url) || !url) return false;
+  if (!uid) return true;
+  return url.includes(`/users/${uid}`) || url.includes(`users%2F${uid}`);
+}
+
+export function findLegacyStorageReferences(
+  candidates: Array<{ field: string; value: unknown }>
+): LegacyStorageReferenceMatch[] {
+  const matches: LegacyStorageReferenceMatch[] = [];
+  for (const item of candidates) {
+    if (typeof item.value !== 'string') continue;
+    const trimmed = item.value.trim();
+    if (!trimmed) continue;
+    if (isFirebaseStorageUrl(trimmed)) {
+      matches.push({ field: item.field, url: trimmed });
+    }
+  }
+  return matches;
+}
+
+/**
+ * Spark Fail-Closed Guard: MINDRA stores compressed Hero Banners directly in Firestore and has
+ * zero Firebase Storage operational dependency. If legacy Firebase Storage URLs exist anywhere on
+ * the account (Auth photoURL, /users/{uid}.photoURL, or heroBanner doc), deletion MUST halt explicitly
+ * instead of pretending those cloud files were deleted.
+ */
+export function assertNoLegacyStorageReferences(
+  matches: LegacyStorageReferenceMatch[],
+  stage: 'permissionCheck' | 'storage' = 'storage'
+): void {
+  if (matches.length === 0) return;
+  const fieldsSummary = Array.from(new Set(matches.map((m) => m.field))).join(', ');
+  throw new AccountDeletionStageError(
+    stage,
+    'storage/legacy-files-present-spark',
+    `يحتوي هذا الحساب على روابط Firebase Storage قديمة غير محذوفة (${fieldsSummary}). تطبيق MINDRA يعمل بدون خدمة Firebase Storage على خطة Spark، لذا تم إيقاف حذف الحساب وعدم اعتباره مكتملًا لحماية عدم بقاء ملفات سحابية يتيمة.`
   );
-}
-
-function toStorageStageError(error: unknown, targetPath: string): AccountDeletionStageError {
-  if (error instanceof AccountDeletionStageError) return error;
-  const code = getStorageErrorCode(error) || 'storage/unknown';
-  if (code.includes('unauthorized') || code.includes('permission-denied')) {
-    return new AccountDeletionStageError(
-      'storage',
-      code,
-      `لا تملك صلاحية الوصول إلى ملفات التخزين أو حذفها في المسار (${targetPath}).`
-    );
-  }
-  if (code.includes('unauthenticated')) {
-    return new AccountDeletionStageError(
-      'storage',
-      code,
-      `جلسة المصادقة غير صالحة لحذف ملفات التخزين في المسار (${targetPath}). أعد تسجيل الدخول واستكمل الحذف.`
-    );
-  }
-  if (code.includes('bucket-not-found')) {
-    return new AccountDeletionStageError(
-      'storage',
-      code,
-      `حاوية Firebase Storage غير موجودة أو غير مهيأة للمسار (${targetPath}).`
-    );
-  }
-  const detail = error instanceof Error ? error.message : String(error);
-  return new AccountDeletionStageError(
-    'storage',
-    code,
-    `تعذر حذف ملفات التخزين في المسار (${targetPath}): ${detail}`
-  );
-}
-
-export interface StorageDeleteOps<TRef> {
-  createRef: (pathOrUrl: string) => TRef;
-  listAll: (folderRef: TRef) => Promise<{ items: TRef[]; prefixes: TRef[] }>;
-  deleteObject: (itemRef: TRef) => Promise<void>;
-  getPath?: (itemRef: TRef) => string;
-}
-
-async function deleteStoragePrefixRecursiveWithOps<TRef>(
-  folderRef: TRef,
-  folderPath: string,
-  ops: StorageDeleteOps<TRef>
-): Promise<number> {
-  let listing: { items: TRef[]; prefixes: TRef[] };
-  try {
-    listing = await ops.listAll(folderRef);
-  } catch (err) {
-    // Only object-not-found means the folder genuinely does not exist; unauthorized/unauthenticated MUST fail
-    if (isStorageNotFoundError(err)) {
-      return 0;
-    }
-    throw toStorageStageError(err, folderPath);
-  }
-
-  let deletedCount = 0;
-  for (const itemRef of listing.items) {
-    const itemPath = ops.getPath ? ops.getPath(itemRef) : folderPath;
-    try {
-      await ops.deleteObject(itemRef);
-      deletedCount += 1;
-    } catch (err) {
-      if (!isStorageNotFoundError(err)) {
-        throw toStorageStageError(err, itemPath);
-      }
-    }
-  }
-
-  for (const subPrefix of listing.prefixes) {
-    const subPath = ops.getPath ? ops.getPath(subPrefix) : folderPath;
-    deletedCount += await deleteStoragePrefixRecursiveWithOps(subPrefix, subPath, ops);
-  }
-
-  return deletedCount;
-}
-
-export async function deleteUserStorageWithOps<TRef>(
-  uid: string,
-  photoUrl: string | null | undefined,
-  ops: StorageDeleteOps<TRef>
-): Promise<{ deletedCount: number }> {
-  if (!uid) return { deletedCount: 0 };
-
-  let deletedCount = await deleteStoragePrefixRecursiveWithOps(
-    ops.createRef(`users/${uid}`),
-    `users/${uid}`,
-    ops
-  );
-
-  // Only delete profile photoURL if it explicitly points to THIS user's Firebase Storage folder
-  if (hasUserStorageFileReference(photoUrl, uid) && photoUrl) {
-    try {
-      await ops.deleteObject(ops.createRef(photoUrl));
-      deletedCount += 1;
-    } catch (err) {
-      if (!isStorageNotFoundError(err)) {
-        throw toStorageStageError(err, photoUrl);
-      }
-    }
-  }
-
-  return { deletedCount };
-}
-
-export async function deleteUserStorageFiles(
-  uid: string,
-  photoUrl?: string | null
-): Promise<{ deletedCount: number; skippedReason?: string }> {
-  if (!uid) return { deletedCount: 0, skippedReason: 'no-uid' };
-  const hasExplicitRef = hasUserStorageFileReference(photoUrl, uid);
-  if (!firebaseConfig.storageBucket || !storageInstance) {
-    if (hasExplicitRef) {
-      throw new AccountDeletionStageError(
-        'storage',
-        'storage/not-initialized',
-        'تعذر تهيئة خدمة Firebase Storage لحذف ملف الصورة المرتبط بالحساب.'
-      );
-    }
-    return { deletedCount: 0, skippedReason: 'storage-not-configured' };
-  }
-
-  const activeStorage = storageInstance;
-  try {
-    return await deleteUserStorageWithOps<StorageReference>(uid, photoUrl, {
-      createRef: (pathOrUrl) => storageRef(activeStorage, pathOrUrl),
-      listAll: (folderRef) => listAll(folderRef),
-      deleteObject: (itemRef) => deleteObject(itemRef),
-      getPath: (itemRef) => itemRef.fullPath || itemRef.toString(),
-    });
-  } catch (err) {
-    // On Firebase Spark free plan, Storage may not be provisioned/enabled when no files exist in Storage.
-    // Never block account deletion if the app has no Storage files for this user unless session is unauthenticated or offline.
-    if (err instanceof AccountDeletionStageError && !hasExplicitRef) {
-      const code = (err.code || '').toLowerCase();
-      if (
-        code.includes('bucket-not-found') ||
-        code.includes('object-not-found') ||
-        code.includes('retry-limit-exceeded') ||
-        code.includes('unauthorized') ||
-        code.includes('unknown')
-      ) {
-        return { deletedCount: 0, skippedReason: code };
-      }
-    }
-    throw err;
-  }
 }
 
 /**

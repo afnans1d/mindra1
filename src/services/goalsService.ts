@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -38,10 +39,19 @@ function mapMonthlyGoalDoc(id: string, uid: string, data: DocumentData): Monthly
 export async function fetchAllMonthlyGoals(uid: string): Promise<MonthlyGoal[]> {
   if (!db) return [];
   const path = `users/${uid}/monthlyGoals`;
+  const q = query(collection(db, 'users', uid, 'monthlyGoals'), where('userId', '==', uid));
   try {
-    const snap = await getDocs(
-      query(collection(db, 'users', uid, 'monthlyGoals'), where('userId', '==', uid))
-    );
+    const snap = await getDocsFromServer(q).catch(async (err) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '').toLowerCase()
+          : '';
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (code.includes('unavailable') || msg.includes('client is offline') || msg.includes('unavailable')) {
+        return getDocs(q);
+      }
+      throw err;
+    });
     return snap.docs
       .map((d) => mapMonthlyGoalDoc(d.id, uid, d.data()))
       .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));

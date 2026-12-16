@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    include: ['tests/**/*.rules.test.ts'],
+    include: ['tests/firestore.rules.test.ts'],
     fileParallelism: false,
     testTimeout: 30000,
     hookTimeout: 30000,

@@ -4,6 +4,7 @@ import {
   doc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -12,6 +13,8 @@ import {
   where,
   writeBatch,
   type DocumentData,
+  type Query,
+  type QuerySnapshot,
   type Timestamp,
 } from 'firebase/firestore';
 import { toLocalDateKey } from '../lib/dateUtils';
@@ -58,11 +61,27 @@ function mapHabitDoc(id: string, uid: string, data: DocumentData): Habit {
   };
 }
 
+async function getDocsPreferServer(q: Query<DocumentData>): Promise<QuerySnapshot<DocumentData>> {
+  try {
+    return await getDocsFromServer(q);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '').toLowerCase()
+        : '';
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (code.includes('unavailable') || msg.includes('client is offline') || msg.includes('unavailable')) {
+      return getDocs(q);
+    }
+    throw err;
+  }
+}
+
 export async function fetchHabits(uid: string): Promise<Habit[]> {
   if (!db) return [];
   const path = `users/${uid}/habits`;
   try {
-    const snap = await getDocs(
+    const snap = await getDocsPreferServer(
       query(collection(db, 'users', uid, 'habits'), where('userId', '==', uid))
     );
     const items = snap.docs.map((d) => mapHabitDoc(d.id, uid, d.data()));
@@ -260,18 +279,39 @@ export async function reorderHabits(uid: string, orderedIds: string[]): Promise<
 
 export async function deleteHabitWithEntries(uid: string, habitId: string): Promise<void> {
   if (!db) return;
+  const database = db;
   const path = `users/${uid}/habits/${habitId}`;
   try {
-    const entriesSnap = await getDocs(
-      query(collection(db, 'users', uid, 'habitEntries'), where('userId', '==', uid))
-    );
+    const entriesSnap = await getDocsFromServer(
+      query(collection(database, 'users', uid, 'habitEntries'), where('userId', '==', uid))
+    ).catch(async (err) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '').toLowerCase()
+          : '';
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (code.includes('unavailable') || msg.includes('client is offline') || msg.includes('unavailable')) {
+        return getDocs(
+          query(collection(database, 'users', uid, 'habitEntries'), where('userId', '==', uid))
+        );
+      }
+      throw err;
+    });
     const matching = entriesSnap.docs.filter((d) => d.data().habitId === habitId);
-    const batch = writeBatch(db);
-    for (const d of matching.slice(0, 450)) {
-      batch.delete(d.ref);
+    const chunkSize = 400;
+    for (let i = 0; i < matching.length; i += chunkSize) {
+      const batch = writeBatch(database);
+      for (const d of matching.slice(i, i + chunkSize)) {
+        batch.delete(d.ref);
+      }
+      if (i + chunkSize >= matching.length) {
+        batch.delete(doc(database, 'users', uid, 'habits', habitId));
+      }
+      await batch.commit();
     }
-    batch.delete(doc(db, 'users', uid, 'habits', habitId));
-    await batch.commit();
+    if (matching.length === 0) {
+      await deleteDoc(doc(database, 'users', uid, 'habits', habitId));
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -298,7 +338,7 @@ export async function fetchAllHabitEntries(uid: string): Promise<HabitEntry[]> {
   if (!db) return [];
   const path = `users/${uid}/habitEntries`;
   try {
-    const snap = await getDocs(
+    const snap = await getDocsPreferServer(
       query(collection(db, 'users', uid, 'habitEntries'), where('userId', '==', uid))
     );
     return snap.docs.map((d) => mapHabitEntryDoc(d.id, uid, d.data()));

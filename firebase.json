@@ -3,9 +3,6 @@
     "database": "ai-studio-e4d41b65-50be-4a43-bb17-5d3c4f4bae01",
     "rules": "firestore.rules"
   },
-  "storage": {
-    "rules": "storage.rules"
-  },
   "hosting": {
     "public": "dist",
     "ignore": [
@@ -27,11 +24,7 @@
     },
     "firestore": {
       "host": "127.0.0.1",
-      "port": 8080
-    },
-    "storage": {
-      "host": "127.0.0.1",
-      "port": 9199
+      "port": 8180
     }
   }
 }

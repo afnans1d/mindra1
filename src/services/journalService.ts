@@ -4,6 +4,7 @@ import {
   doc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -11,6 +12,8 @@ import {
   updateDoc,
   where,
   type DocumentData,
+  type Query,
+  type QuerySnapshot,
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -51,11 +54,27 @@ function sortNotes(items: JournalNote[]): JournalNote[] {
   });
 }
 
+async function getDocsPreferServer(q: Query<DocumentData>): Promise<QuerySnapshot<DocumentData>> {
+  try {
+    return await getDocsFromServer(q);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '').toLowerCase()
+        : '';
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (code.includes('unavailable') || msg.includes('client is offline') || msg.includes('unavailable')) {
+      return getDocs(q);
+    }
+    throw err;
+  }
+}
+
 export async function fetchNotes(uid: string): Promise<JournalNote[]> {
   if (!db) return [];
   const path = `users/${uid}/notes`;
   try {
-    const snap = await getDocs(
+    const snap = await getDocsPreferServer(
       query(collection(db, 'users', uid, 'notes'), where('userId', '==', uid))
     );
     return sortNotes(snap.docs.map((d) => mapNoteDoc(d.id, uid, d.data())));
@@ -177,7 +196,7 @@ export async function fetchDailyMetrics(uid: string): Promise<DailyMetric[]> {
   if (!db) return [];
   const path = `users/${uid}/dailyMetrics`;
   try {
-    const snap = await getDocs(
+    const snap = await getDocsPreferServer(
       query(collection(db, 'users', uid, 'dailyMetrics'), where('userId', '==', uid))
     );
     return snap.docs.map((d) => mapDailyMetricDoc(d.id, uid, d.data()));

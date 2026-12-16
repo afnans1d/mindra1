@@ -53,9 +53,11 @@ import {
 import {
   MINDRA_FIRESTORE_DATABASE_ID,
   MINDRA_PROJECT_ID,
+  assertNoLegacyStorageReferences,
   classifyFirestoreProbeError,
-  deleteUserStorageWithOps,
-  isStorageNotFoundError,
+  findLegacyStorageReferences,
+  hasUserStorageFileReference,
+  isFirebaseStorageUrl,
   testFirestoreConnectionWithDeps,
 } from '../firebase';
 import { toArabicErrorMessage } from '../firestoreError';
@@ -66,6 +68,7 @@ import {
   completeLocalCleanupAfterConfirmedSignedOutAuth,
   executeAccountDeletionPipeline,
   getPendingAccountDeletionState,
+  inspectAccountLegacyStorageReferences,
   mapDocToUserProfile,
   recoverInterruptedAccountDeletionWithDeps,
   retryPendingLocalCleanup,
@@ -1274,81 +1277,92 @@ function setupMockBrowserEnv(options?: {
   };
 }
 
-describe('Account deletion hardening: Storage, IndexedDB, Resume, Isolation, and Rejected Accounts', () => {
+describe('Account deletion hardening: Legacy Storage fail-closed check, IndexedDB, Resume, Isolation, and Rejected Accounts', () => {
+  it('3 & 8. Fails closed if any legacy Firebase Storage URL exists without ever claiming deletion succeeded, while allowing OAuth avatars & Firestore inline banners', async () => {
+    expect(isFirebaseStorageUrl('https://firebasestorage.googleapis.com/v0/b/mindra/o/users%2Fu1%2Fbanner.jpg')).toBe(true);
+    expect(isFirebaseStorageUrl('https://mindra-490a6.firebasestorage.app/o/banner.jpg')).toBe(true);
+    expect(isFirebaseStorageUrl('gs://mindra-490a6.firebasestorage.app/users/u1/banner.jpg')).toBe(true);
+    expect(isFirebaseStorageUrl('https://lh3.googleusercontent.com/a/ACg8ocK123=s96-c')).toBe(false);
+    expect(isFirebaseStorageUrl('data:image/jpeg;base64,/9j/4AAQSkZJRg==')).toBe(false);
 
-  it('3 & 8. Fails Storage cleanup on storage/unauthorized, storage/unauthenticated, and bucket-not-found without treating them as missing; only object-not-found is safe', async () => {
-    expect(isStorageNotFoundError({ code: 'storage/object-not-found' })).toBe(true);
-    expect(isStorageNotFoundError({ code: 'storage/unauthorized' })).toBe(false);
-    expect(isStorageNotFoundError({ code: 'storage/unauthenticated' })).toBe(false);
-    expect(isStorageNotFoundError({ code: 'storage/bucket-not-found' })).toBe(false);
+    expect(
+      hasUserStorageFileReference(
+        'https://firebasestorage.googleapis.com/v0/b/bucket/o/users%2Fuid_other%2Favatar.jpg',
+        'uid_owner'
+      )
+    ).toBe(false);
 
-    // unauthorized during listAll MUST fail and halt deletion
-    await expect(
-      deleteUserStorageWithOps('u_perm', null, {
-        createRef: (p) => p,
-        listAll: async () => {
-          const err = new Error('User is not authorized') as Error & { code: string };
-          err.code = 'storage/unauthorized';
-          throw err;
-        },
-        deleteObject: async () => {},
-      })
-    ).rejects.toMatchObject({
-      name: 'AccountDeletionStageError',
-      stage: 'storage',
-      code: 'storage/unauthorized',
+    // Inline Firestore hero banner + Google OAuth photoURL must produce zero legacy Storage matches
+    const cleanMatches = inspectAccountLegacyStorageReferences({
+      authPhotoUrl: 'https://lh3.googleusercontent.com/a/photo=s96-c',
+      userDocData: { photoURL: 'https://lh3.googleusercontent.com/a/photo=s96-c' },
+      bannerDocData: { mode: 'custom', dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
     });
+    expect(cleanMatches).toEqual([]);
+    expect(() => assertNoLegacyStorageReferences(cleanMatches)).not.toThrow();
 
-    // unauthenticated during deleteObject MUST fail and halt deletion
-    await expect(
-      deleteUserStorageWithOps('u_unauth', null, {
-        createRef: (p) => p,
-        listAll: async () => ({ items: ['users/u_unauth/header.jpg'], prefixes: [] }),
-        deleteObject: async () => {
-          const err = new Error('User is not authenticated') as Error & { code: string };
-          err.code = 'storage/unauthenticated';
-          throw err;
-        },
-      })
-    ).rejects.toMatchObject({
-      name: 'AccountDeletionStageError',
-      stage: 'storage',
-      code: 'storage/unauthenticated',
-    });
-
-    // object-not-found means file is genuinely absent
-    const missingRes = await deleteUserStorageWithOps('u_empty', null, {
-      createRef: (p) => p,
-      listAll: async () => {
-        const err = new Error('Not found') as Error & { code: string };
-        err.code = 'storage/object-not-found';
-        throw err;
+    // Legacy Firebase Storage URL in auth.photoURL or heroBanner MUST halt account deletion fail-closed
+    const legacyBannerMatches = inspectAccountLegacyStorageReferences({
+      authPhotoUrl: 'https://lh3.googleusercontent.com/a/photo=s96-c',
+      userDocData: { photoURL: '' },
+      bannerDocData: {
+        mode: 'custom',
+        dataUrl: 'https://firebasestorage.googleapis.com/v0/b/mindra-490a6/o/users%2Fu1%2Fhero.jpg',
       },
-      deleteObject: async () => {},
     });
-    expect(missingRes.deletedCount).toBe(0);
-  });
-
-  it('7. Cross-account Storage protection: never deletes another user photoURL or prefix outside users/{uid}', async () => {
-    const deletedTargets: string[] = [];
-    const res = await deleteUserStorageWithOps(
-      'uid_owner',
-      'https://firebasestorage.googleapis.com/v0/b/bucket/o/users%2Fuid_other%2Favatar.jpg',
-      {
-        createRef: (p) => p,
-        listAll: async (folder) => {
-          expect(folder).toBe('users/uid_owner');
-          return { items: ['users/uid_owner/banner.jpg'], prefixes: [] };
-        },
-        deleteObject: async (item) => {
-          deletedTargets.push(item);
-        },
-      }
+    expect(legacyBannerMatches).toHaveLength(1);
+    expect(() => assertNoLegacyStorageReferences(legacyBannerMatches, 'storage')).toThrowError(
+      AccountDeletionStageError
     );
 
-    expect(res.deletedCount).toBe(1);
-    expect(deletedTargets).toEqual(['users/uid_owner/banner.jpg']);
-    expect(deletedTargets.some((t) => t.includes('uid_other'))).toBe(false);
+    try {
+      assertNoLegacyStorageReferences(
+        findLegacyStorageReferences([
+          { field: 'auth.photoURL', value: 'gs://mindra-490a6.appspot.com/users/u1/avatar.jpg' },
+        ]),
+        'storage'
+      );
+      expect.unreachable('Expected legacy Storage URL to fail closed');
+    } catch (err) {
+      expect(err).toMatchObject({
+        name: 'AccountDeletionStageError',
+        stage: 'storage',
+        code: 'storage/legacy-files-present-spark',
+      });
+      expect(toArabicErrorMessage(err)).toContain('روابط Firebase Storage قديمة');
+    }
+
+    // Verify pipeline NEVER deletes Auth or marks completed when legacy Storage check throws
+    const uid = 'u_legacy_storage_blocked';
+    setupMockBrowserEnv();
+    let authDeleted = false;
+    await expect(
+      executeAccountDeletionPipeline({
+        uid,
+        email: 'legacy@example.com',
+        shouldDeleteCloudData: true,
+        reauthenticateFirst: async () => {},
+        deleteCloudCollectionsAndProfile: async () => {
+          assertNoLegacyStorageReferences(legacyBannerMatches, 'storage');
+        },
+        deleteStorageFiles: async () => {},
+        deleteAuthAccount: async () => {
+          authDeleted = true;
+        },
+        clearLocalData: async () => {},
+        signOutAfterDelete: async () => {},
+      })
+    ).rejects.toMatchObject({
+      stage: 'storage',
+      code: 'storage/legacy-files-present-spark',
+    });
+
+    expect(authDeleted).toBe(false);
+    const failedState = getPendingAccountDeletionState(uid);
+    expect(failedState?.status).toBe('failed');
+    expect(failedState?.failedStage).toBe('storage');
+    expect(failedState?.stages.firestore).toBe('pending');
+    expect(failedState?.stages.auth).toBe('pending');
   });
 
   it('4. IndexedDB deletion fails cleanly on onblocked, onerror, and residual databases without claiming local cleanup success', async () => {
@@ -2344,13 +2358,9 @@ describe('Interrupted Auth (auth: running) account deletion recovery', () => {
       path.join(root, 'tests/firestore.rules.test.ts'),
       'utf8'
     );
-    const storageRulesTestSrc = fs.readFileSync(
-      path.join(root, 'tests/storage.rules.test.ts'),
-      'utf8'
-    );
     expect(firestoreRulesTestSrc).toContain('createNamedEmulatorHarness');
-    expect(storageRulesTestSrc).toContain('createNamedEmulatorHarness');
     expect(firestoreRulesTestSrc).not.toContain('testEnv.authenticatedContext(');
+    expect(fs.existsSync(path.join(root, 'tests/storage.rules.test.ts'))).toBe(false);
   });
 });
 
@@ -2398,7 +2408,7 @@ describe('Firebase Spark Client-SDK architecture, UID lock & cross-device sync',
     expect(promoted.authVerificationSource).toBe('client_sdk');
   });
 
-  it('21. Security & Spark audit: zero Cloud Functions, httpsCallable, or firebase-admin references remain in codebase', async () => {
+  it('21. Security & Spark audit: zero Cloud Functions, Firebase Storage, httpsCallable, or firebase-admin references remain in codebase', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const root = process.cwd();
@@ -2409,10 +2419,13 @@ describe('Firebase Spark Client-SDK architecture, UID lock & cross-device sync',
     const firebaseJson = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8')) as {
       firestore?: { database?: string };
       functions?: unknown;
-      emulators?: { functions?: unknown };
+      storage?: unknown;
+      emulators?: { functions?: unknown; storage?: unknown };
     };
     expect(firebaseJson.functions).toBeUndefined();
+    expect(firebaseJson.storage).toBeUndefined();
     expect(firebaseJson.emulators?.functions).toBeUndefined();
+    expect(firebaseJson.emulators?.storage).toBeUndefined();
     expect(firebaseJson.firestore?.database).toBe(MINDRA_FIRESTORE_DATABASE_ID);
 
     const pkgJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
@@ -2422,6 +2435,7 @@ describe('Firebase Spark Client-SDK architecture, UID lock & cross-device sync',
     };
     expect(pkgJson.scripts?.['build:functions']).toBeUndefined();
     expect(pkgJson.scripts?.['test:functions']).toBeUndefined();
+    expect(pkgJson.scripts?.['test:rules']).not.toContain('storage');
     expect(pkgJson.dependencies?.['firebase-functions']).toBeUndefined();
     expect(pkgJson.dependencies?.['firebase-admin']).toBeUndefined();
     expect(pkgJson.devDependencies?.['firebase-functions']).toBeUndefined();
@@ -2442,11 +2456,13 @@ describe('Firebase Spark Client-SDK architecture, UID lock & cross-device sync',
       return files;
     };
 
-    const clientFiles = walk(path.join(root, 'src'));
+    const clientFiles = [...walk(path.join(root, 'src')), ...walk(path.join(root, 'tests'))];
     expect(clientFiles.length).toBeGreaterThan(10);
     for (const file of clientFiles) {
       const content = fs.readFileSync(file, 'utf8');
       expect(content).not.toContain('firebase/functions');
+      expect(content).not.toContain('firebase/storage');
+      expect(content).not.toContain('getStorage(');
       expect(content).not.toContain('httpsCallable');
       expect(content).not.toContain('firebase-admin');
       expect(content).not.toContain('firebase-functions');
@@ -2598,6 +2614,33 @@ describe('Firebase Spark Client-SDK architecture, UID lock & cross-device sync',
         localUpdatedAt: 2000,
       })
     ).toBe('apply');
+
+    // Clean mount (no pending local mutation => localUpdatedAt = 0) MUST accept server update even with clock skew
+    expect(
+      resolveCloudAppStateSnapshot({
+        exists: true,
+        fromCache: false,
+        hasPendingWrites: false,
+        hasPendingMutation: false,
+        inFlightSaveCount: 0,
+        incomingClientUpdatedAt: 1500,
+        localUpdatedAt: 0,
+      })
+    ).toBe('apply');
+
+    // removeMutation(uid, id, expectedClientUpdatedAt) preserves newer local edit queued during an earlier write
+    const uidSync = 'u_sync_race';
+    enqueueMutation(uidSync, {
+      id: 'appState:heroBanner',
+      kind: 'hero_banner_set',
+      payload: { mode: 'custom', dataUrl: 'data:image/jpeg;base64,NEWER' },
+      clientUpdatedAt: 5000,
+    });
+    const afterOlderAck = removeMutation(uidSync, 'appState:heroBanner', 4000);
+    expect(afterOlderAck).toHaveLength(1);
+    expect(afterOlderAck[0]?.clientUpdatedAt).toBe(5000);
+    const afterMatchingAck = removeMutation(uidSync, 'appState:heroBanner', 5000);
+    expect(afterMatchingAck).toHaveLength(0);
   });
 
   it('26. Maps permission errors cleanly without obsolete Cloud Functions wording', () => {

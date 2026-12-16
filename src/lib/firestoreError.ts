@@ -119,6 +119,9 @@ export function toArabicErrorMessage(error: unknown): string {
   if (code.includes('firestore/delete-incomplete')) {
     return 'تعذر استكمال حذف جميع بيانات الحساب السحابية؛ بقي جزء من البيانات محفوظًا، لذا لم يُحذف حساب المصادقة.';
   }
+  if (code.includes('storage/legacy-files-present-spark')) {
+    return 'تعذر إكمال حذف الحساب لوجود روابط Firebase Storage قديمة مرتبطة بالحساب لم يتم حذفها بعد.';
+  }
   if (code.includes('storage/delete-incomplete')) {
     return 'تعذر استكمال حذف جميع ملفات الحساب؛ لا تزال بعض الملفات موجودة.';
   }

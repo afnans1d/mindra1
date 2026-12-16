@@ -358,7 +358,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         await saveCalendarPlannerCloud(targetUid, snapshotToSave, saveTs);
         if (activeUidRef.current !== targetUid) return;
-        const remaining = removeMutation(targetUid, 'appState:calendarPlanner');
+        const remaining = removeMutation(targetUid, 'appState:calendarPlanner', saveTs);
         setSyncStatus((prev) => ({
           ...prev,
           status: remaining.length > 0 ? prev.status : 'synced',
@@ -465,7 +465,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             await saveCalendarPlannerCloud(uid, store, item.clientUpdatedAt);
           }
 
-          const remaining = removeMutation(uid, item.id);
+          const remaining = removeMutation(uid, item.id, item.clientUpdatedAt);
           setSyncStatus((prev) => ({
             ...prev,
             pendingCount: remaining.length,
@@ -489,9 +489,10 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
+      const finalPendingCount = getPendingCount(uid);
       setSyncStatus({
-        status: 'synced',
-        pendingCount: 0,
+        status: finalPendingCount > 0 ? 'idle' : 'synced',
+        pendingCount: finalPendingCount,
         lastSyncedAt: new Date().toISOString(),
         errorMessage: null,
       });
@@ -552,7 +553,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       if (!hasPendingBanner && inFlightBannerSavesRef.current === 0) {
         if (cloudBanner.exists) {
-          localBannerUpdatedAtRef.current = cloudBanner.banner.updatedAt ?? Date.now();
+          localBannerUpdatedAtRef.current = cloudBanner.banner.updatedAt ?? 0;
           setHeroBanner(cloudBanner.banner);
           persistSnapshot(uid, { heroBanner: cloudBanner.banner });
         } else {
@@ -640,10 +641,15 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     });
     const cachedCalendar = loadCalendarPlannerStore(uid);
 
+    const pendingOnMount = getPendingMutations(uid);
+    const pendingBannerOnMount = pendingOnMount.find((m) => m.kind === 'hero_banner_set');
+    const pendingCalendarOnMount = pendingOnMount.find((m) => m.kind === 'calendar_planner_set');
+
     inFlightBannerSavesRef.current = 0;
     inFlightCalendarSavesRef.current = 0;
-    localBannerUpdatedAtRef.current = cachedBanner.updatedAt ?? 0;
-    localCalendarUpdatedAtRef.current = 0;
+    // Only protect un-synced pending mutations on mount; never let settled local cache timestamps reject newer cloud updates across devices.
+    localBannerUpdatedAtRef.current = pendingBannerOnMount?.clientUpdatedAt ?? 0;
+    localCalendarUpdatedAtRef.current = pendingCalendarOnMount?.clientUpdatedAt ?? 0;
     calendarLatestRef.current = cachedCalendar;
 
     setHabits(cachedHabits);
@@ -828,7 +834,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           markLiveSynced(meta);
           return;
         }
-        localBannerUpdatedAtRef.current = banner.updatedAt ?? Date.now();
+        localBannerUpdatedAtRef.current = banner.updatedAt ?? 0;
         setHeroBanner(banner);
         persistSnapshot(uid, { heroBanner: banner });
         markLiveSynced(meta);
@@ -965,7 +971,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         await saveHeroBannerCloud(uid, stamped, clientUpdatedAt);
         if (activeUidRef.current !== uid) return;
-        const remaining = removeMutation(uid, 'appState:heroBanner');
+        const remaining = removeMutation(uid, 'appState:heroBanner', clientUpdatedAt);
         setSyncStatus((prev) => ({
           ...prev,
           status: remaining.length > 0 ? prev.status : 'synced',
