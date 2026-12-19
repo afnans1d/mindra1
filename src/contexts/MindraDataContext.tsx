@@ -356,8 +356,15 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
       inFlightCalendarSavesRef.current += 1;
       try {
-        await saveCalendarPlannerCloud(targetUid, snapshotToSave, saveTs);
+        const result = await saveCalendarPlannerCloud(targetUid, snapshotToSave, saveTs);
         if (activeUidRef.current !== targetUid) return;
+        if (!result.applied && result.newerCloudStore) {
+          const serverTs = result.newerClientUpdatedAt ?? 0;
+          localCalendarUpdatedAtRef.current = serverTs;
+          calendarLatestRef.current = result.newerCloudStore;
+          setCalendarPlanner(result.newerCloudStore);
+          persistSnapshot(targetUid, { calendarPlanner: result.newerCloudStore });
+        }
         const remaining = removeMutation(targetUid, 'appState:calendarPlanner', saveTs);
         setSyncStatus((prev) => ({
           ...prev,
@@ -387,7 +394,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         inFlightCalendarSavesRef.current = Math.max(0, inFlightCalendarSavesRef.current - 1);
       }
     },
-    [triggerPermissionRefreshOnce]
+    [persistSnapshot, triggerPermissionRefreshOnce]
   );
 
   const flushPendingQueue = useCallback(async () => {
@@ -429,10 +436,14 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               status: HabitEntryStatus;
               alreadyExists: boolean;
             };
-            await upsertHabitEntry(uid, habitId, dateKey, status, alreadyExists);
+            await upsertHabitEntry(uid, habitId, dateKey, status, alreadyExists, {
+              minClientUpdatedAt: item.clientUpdatedAt,
+            });
           } else if (item.kind === 'habit_entry_delete') {
             const { habitId, dateKey } = item.payload as { habitId: string; dateKey: string };
-            await removeHabitEntry(uid, habitId, dateKey);
+            await removeHabitEntry(uid, habitId, dateKey, {
+              minClientUpdatedAt: item.clientUpdatedAt,
+            });
           } else if (item.kind === 'daily_metric_upsert') {
             const {
               dateKey,
@@ -455,14 +466,26 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               uid,
               dateKey,
               { mood, energyLevel, stressLevel, gratitudeItems, moments },
-              alreadyExists
+              alreadyExists,
+              { minClientUpdatedAt: item.clientUpdatedAt }
             );
           } else if (item.kind === 'hero_banner_set') {
             const banner = item.payload as unknown as StoredHeroBanner;
-            await saveHeroBannerCloud(uid, banner, item.clientUpdatedAt);
+            const res = await saveHeroBannerCloud(uid, banner, item.clientUpdatedAt);
+            if (!res.applied && res.newerCloudBanner && activeUidRef.current === uid) {
+              localBannerUpdatedAtRef.current = res.newerCloudBanner.updatedAt ?? 0;
+              setHeroBanner(res.newerCloudBanner);
+              persistSnapshot(uid, { heroBanner: res.newerCloudBanner });
+            }
           } else if (item.kind === 'calendar_planner_set') {
             const store = item.payload as unknown as CalendarPlannerStore;
-            await saveCalendarPlannerCloud(uid, store, item.clientUpdatedAt);
+            const res = await saveCalendarPlannerCloud(uid, store, item.clientUpdatedAt);
+            if (!res.applied && res.newerCloudStore && activeUidRef.current === uid) {
+              localCalendarUpdatedAtRef.current = res.newerClientUpdatedAt ?? 0;
+              calendarLatestRef.current = res.newerCloudStore;
+              setCalendarPlanner(res.newerCloudStore);
+              persistSnapshot(uid, { calendarPlanner: res.newerCloudStore });
+            }
           }
 
           const remaining = removeMutation(uid, item.id, item.clientUpdatedAt);
@@ -969,8 +992,13 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       inFlightBannerSavesRef.current += 1;
 
       try {
-        await saveHeroBannerCloud(uid, stamped, clientUpdatedAt);
+        const result = await saveHeroBannerCloud(uid, stamped, clientUpdatedAt);
         if (activeUidRef.current !== uid) return;
+        if (!result.applied && result.newerCloudBanner) {
+          localBannerUpdatedAtRef.current = result.newerCloudBanner.updatedAt ?? 0;
+          setHeroBanner(result.newerCloudBanner);
+          persistSnapshot(uid, { heroBanner: result.newerCloudBanner });
+        }
         const remaining = removeMutation(uid, 'appState:heroBanner', clientUpdatedAt);
         setSyncStatus((prev) => ({
           ...prev,
@@ -1213,6 +1241,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
 
+      const actionTs = Date.now();
       setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
       try {
         if (targetStatus === null) {
@@ -1223,7 +1252,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           await upsertHabitEntry(uid, habitId, dateKey, targetStatus, Boolean(existing));
         }
         if (activeUidRef.current !== uid) return;
-        const remaining = removeMutation(uid, `entry:${entryId}`);
+        const remaining = removeMutation(uid, `entry:${entryId}`, actionTs);
         setSyncStatus((prev) => ({
           ...prev,
           status: remaining.length > 0 ? prev.status : 'synced',
@@ -1243,7 +1272,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             targetStatus === null
               ? { habitId, dateKey }
               : { habitId, dateKey, status: targetStatus, alreadyExists: Boolean(existing) },
-          clientUpdatedAt: Date.now(),
+          clientUpdatedAt: actionTs,
         });
         setSyncStatus((prev) => ({
           status: !isOnlineNavigator() ? 'offline' : 'error',
@@ -1347,6 +1376,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return next;
       });
 
+      const actionTs = Date.now();
       setSyncStatus((prev) => ({ ...prev, status: 'syncing', errorMessage: null }));
       try {
         await saveDailyMetric(
@@ -1356,7 +1386,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           Boolean(existing)
         );
         if (activeUidRef.current !== uid) return;
-        const remaining = removeMutation(uid, `metric:${dateKey}`);
+        const remaining = removeMutation(uid, `metric:${dateKey}`, actionTs);
         setSyncStatus((prev) => ({
           ...prev,
           status: remaining.length > 0 ? prev.status : 'synced',
@@ -1381,7 +1411,7 @@ export const MindraDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             moments: payload.moments,
             alreadyExists: Boolean(existing),
           },
-          clientUpdatedAt: Date.now(),
+          clientUpdatedAt: actionTs,
         });
         setSyncStatus((prev) => ({
           status: !isOnlineNavigator() ? 'offline' : 'error',

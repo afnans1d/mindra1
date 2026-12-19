@@ -26,7 +26,6 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
@@ -50,6 +49,7 @@ import {
   db,
   ensureFirestoreOnline,
   findLegacyStorageReferences,
+  findLegacyStorageReferencesInValue,
   googleProvider,
   type LegacyStorageReferenceMatch,
 } from '../lib/firebase';
@@ -425,8 +425,9 @@ export function subscribeUserProfile(
   return onSnapshot(
     ref,
     (snap) => {
+      const { fromCache } = snap.metadata;
       if (!snap.exists()) {
-        if (sawExistingDoc && !snap.metadata.fromCache) {
+        if (sawExistingDoc && !fromCache) {
           onDeleted?.();
         }
         return;
@@ -870,14 +871,32 @@ export function inspectAccountLegacyStorageReferences(params: {
   authPhotoUrl?: string | null;
   userDocData?: Record<string, unknown> | null;
   bannerDocData?: Record<string, unknown> | null;
+  calendarDocData?: Record<string, unknown> | null;
+  subcollectionDocs?: Array<{ path: string; data: Record<string, unknown> }>;
 }): LegacyStorageReferenceMatch[] {
-  return findLegacyStorageReferences([
-    { field: 'auth.photoURL', value: params.authPhotoUrl },
-    { field: 'users.photoURL', value: params.userDocData?.photoURL },
-    { field: 'appState.heroBanner.dataUrl', value: params.bannerDocData?.dataUrl },
-    { field: 'appState.heroBanner.imageUrl', value: params.bannerDocData?.imageUrl },
-    { field: 'appState.heroBanner.storageUrl', value: params.bannerDocData?.storageUrl },
-  ]);
+  const matches: LegacyStorageReferenceMatch[] = [
+    ...findLegacyStorageReferences([{ field: 'auth.photoURL', value: params.authPhotoUrl }]),
+  ];
+
+  if (params.userDocData) {
+    matches.push(...findLegacyStorageReferencesInValue('users', params.userDocData));
+  }
+  if (params.bannerDocData) {
+    matches.push(
+      ...findLegacyStorageReferencesInValue('appState.heroBanner', params.bannerDocData)
+    );
+  }
+  if (params.calendarDocData) {
+    matches.push(
+      ...findLegacyStorageReferencesInValue('appState.calendarPlanner', params.calendarDocData)
+    );
+  }
+  if (params.subcollectionDocs) {
+    for (const entry of params.subcollectionDocs) {
+      matches.push(...findLegacyStorageReferencesInValue(entry.path, entry.data));
+    }
+  }
+  return matches;
 }
 
 async function verifyNoLegacyStorageReferencesOnServer(
@@ -889,14 +908,22 @@ async function verifyNoLegacyStorageReferencesOnServer(
     authPhotoUrl?: string | null;
     userDocData?: Record<string, unknown> | null;
     bannerDocData?: Record<string, unknown> | null;
+    calendarDocData?: Record<string, unknown> | null;
+    subcollectionDocs: Array<{ path: string; data: Record<string, unknown> }>;
   } = {
     authPhotoUrl,
+    subcollectionDocs: [],
   };
 
   if (db) {
-    const [userSnap, bannerSnap] = await Promise.all([
-      getDocFromServer(doc(db, 'users', uid)),
-      getDocFromServer(doc(db, 'users', uid, 'appState', 'heroBanner')),
+    const database = db;
+    const [userSnap, bannerSnap, calendarSnap, ...subSnaps] = await Promise.all([
+      getDocFromServer(doc(database, 'users', uid)),
+      getDocFromServer(doc(database, 'users', uid, 'appState', 'heroBanner')),
+      getDocFromServer(doc(database, 'users', uid, 'appState', 'calendarPlanner')),
+      ...ALL_USER_MANAGED_SUBCOLLECTIONS.map((colName) =>
+        getDocsFromServer(collection(database, 'users', uid, colName))
+      ),
     ]);
     candidates.userDocData = userSnap.exists()
       ? (userSnap.data() as Record<string, unknown>)
@@ -904,6 +931,27 @@ async function verifyNoLegacyStorageReferencesOnServer(
     candidates.bannerDocData = bannerSnap.exists()
       ? (bannerSnap.data() as Record<string, unknown>)
       : null;
+    candidates.calendarDocData = calendarSnap.exists()
+      ? (calendarSnap.data() as Record<string, unknown>)
+      : null;
+
+    const seenDocPaths = new Set<string>([
+      'appState/heroBanner',
+      'appState/calendarPlanner',
+    ]);
+    ALL_USER_MANAGED_SUBCOLLECTIONS.forEach((colName, idx) => {
+      const snap = subSnaps[idx];
+      if (!snap) return;
+      for (const docSnap of snap.docs) {
+        const relPath = `${colName}/${docSnap.id}`;
+        if (seenDocPaths.has(relPath)) continue;
+        seenDocPaths.add(relPath);
+        candidates.subcollectionDocs.push({
+          path: relPath,
+          data: docSnap.data() as Record<string, unknown>,
+        });
+      }
+    });
   }
 
   const legacyMatches = inspectAccountLegacyStorageReferences(candidates);
@@ -919,15 +967,12 @@ async function deleteAllUserCloudDataFromServer(uid: string): Promise<void> {
   const database = db;
   await ensureFirestoreOnline();
 
-  // Delete all 7 managed user subcollection documents in server-verified <=400-doc batches
+  // Delete ALL documents across all 7 managed user subcollections without filtering by userId
+  // so legacy or malformed documents lacking userId cannot remain orphaned.
   for (const colName of ALL_USER_MANAGED_SUBCOLLECTIONS) {
     const colPath = `users/${uid}/${colName}`;
     try {
-      const colQuery = query(
-        collection(database, 'users', uid, colName),
-        where('userId', '==', uid),
-        limit(400)
-      );
+      const colQuery = query(collection(database, 'users', uid, colName), limit(400));
       let completed = false;
       for (let pass = 0; pass < 500; pass += 1) {
         const snap = await getDocsFromServer(colQuery);
@@ -945,9 +990,9 @@ async function deleteAllUserCloudDataFromServer(uid: string): Promise<void> {
         throw new Error(`Incomplete deletion for ${colPath}`);
       }
 
-      // Final verification pass on server
+      // Final unfiltered verification pass on server
       const verifyColSnap = await getDocsFromServer(
-        query(collection(database, 'users', uid, colName), where('userId', '==', uid), limit(1))
+        query(collection(database, 'users', uid, colName), limit(1))
       );
       if (!verifyColSnap.empty) {
         throw new AccountDeletionStageError(
@@ -957,7 +1002,7 @@ async function deleteAllUserCloudDataFromServer(uid: string): Promise<void> {
         );
       }
 
-      // Direct verification & cleanup for deterministic appState keys even if legacy docs lacked userId
+      // Direct deterministic verification & cleanup for appState keys
       if (colName === 'appState') {
         for (const stateKey of DETERMINISTIC_APP_STATE_KEYS) {
           const stateRef = doc(database, 'users', uid, 'appState', stateKey);

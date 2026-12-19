@@ -3,8 +3,8 @@ import {
   getDoc,
   getDocFromServer,
   onSnapshot,
+  runTransaction,
   serverTimestamp,
-  setDoc,
   type DocumentData,
 } from 'firebase/firestore';
 import {
@@ -179,20 +179,21 @@ export function subscribeHeroBannerCloud(
     ref,
     { includeMetadataChanges: true },
     (snap) => {
+      const { fromCache, hasPendingWrites } = snap.metadata;
       if (!snap.exists()) {
         onData({
           exists: false,
           banner: { mode: 'default' },
-          fromCache: snap.metadata.fromCache,
-          hasPendingWrites: snap.metadata.hasPendingWrites,
+          fromCache,
+          hasPendingWrites,
         });
         return;
       }
       onData({
         exists: true,
         banner: normalizeHeroBanner(snap.data({ serverTimestamps: 'estimate' })),
-        fromCache: snap.metadata.fromCache,
-        hasPendingWrites: snap.metadata.hasPendingWrites,
+        fromCache,
+        hasPendingWrites,
       });
     },
     (error) => {
@@ -201,13 +202,20 @@ export function subscribeHeroBannerCloud(
   );
 }
 
+export interface SaveHeroBannerCloudResult {
+  applied: boolean;
+  newerCloudBanner?: StoredHeroBanner;
+}
+
 export async function saveHeroBannerCloud(
   uid: string,
   banner: StoredHeroBanner,
   clientUpdatedAt = Date.now()
-): Promise<void> {
+): Promise<SaveHeroBannerCloudResult> {
   if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const database = db;
   const path = `users/${uid}/appState/heroBanner`;
+  const ref = doc(database, 'users', uid, 'appState', 'heroBanner');
   const mode = banner.mode;
   const rawDataUrl = mode === 'custom' && typeof banner.dataUrl === 'string' ? banner.dataUrl : '';
   if (rawDataUrl.length > 740_000) {
@@ -215,18 +223,38 @@ export async function saveHeroBannerCloud(
   }
   const dataUrl = rawDataUrl.startsWith('data:image/') ? rawDataUrl : '';
   const effectiveMode = mode === 'custom' && !dataUrl ? 'default' : mode;
+  const normalizedTs = Math.max(0, Math.round(clientUpdatedAt));
 
   try {
-    await setDoc(doc(db, 'users', uid, 'appState', 'heroBanner'), {
-      userId: uid,
-      stateKey: 'heroBanner',
-      mode: effectiveMode,
-      dataUrl: effectiveMode === 'custom' ? dataUrl : '',
-      positionX: clampBannerPercent(banner.positionX ?? 50),
-      positionY: clampBannerPercent(banner.positionY ?? 50),
-      zoom: clampBannerZoom(banner.zoom ?? 1),
-      clientUpdatedAt: Math.max(0, Math.round(clientUpdatedAt)),
-      updatedAt: serverTimestamp(),
+    return await runTransaction(database, async (tx) => {
+      const existingSnap = await tx.get(ref);
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data();
+        const serverTs =
+          typeof existingData.clientUpdatedAt === 'number' &&
+          Number.isFinite(existingData.clientUpdatedAt)
+            ? existingData.clientUpdatedAt
+            : 0;
+        if (serverTs > normalizedTs) {
+          return {
+            applied: false,
+            newerCloudBanner: normalizeHeroBanner(existingData),
+          };
+        }
+      }
+
+      tx.set(ref, {
+        userId: uid,
+        stateKey: 'heroBanner',
+        mode: effectiveMode,
+        dataUrl: effectiveMode === 'custom' ? dataUrl : '',
+        positionX: clampBannerPercent(banner.positionX ?? 50),
+        positionY: clampBannerPercent(banner.positionY ?? 50),
+        zoom: clampBannerZoom(banner.zoom ?? 1),
+        clientUpdatedAt: normalizedTs,
+        updatedAt: serverTimestamp(),
+      });
+      return { applied: true };
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -286,13 +314,14 @@ export function subscribeCalendarPlannerCloud(
     ref,
     { includeMetadataChanges: true },
     (snap) => {
+      const { fromCache, hasPendingWrites } = snap.metadata;
       if (!snap.exists()) {
         onData({
           exists: false,
           store: { mode: 'both', days: {}, months: {} },
           clientUpdatedAt: 0,
-          fromCache: snap.metadata.fromCache,
-          hasPendingWrites: snap.metadata.hasPendingWrites,
+          fromCache,
+          hasPendingWrites,
         });
         return;
       }
@@ -300,8 +329,8 @@ export function subscribeCalendarPlannerCloud(
       onData({
         exists: true,
         ...parsed,
-        fromCache: snap.metadata.fromCache,
-        hasPendingWrites: snap.metadata.hasPendingWrites,
+        fromCache,
+        hasPendingWrites,
       });
     },
     (error) => {
@@ -310,26 +339,57 @@ export function subscribeCalendarPlannerCloud(
   );
 }
 
+export interface SaveCalendarPlannerCloudResult {
+  applied: boolean;
+  newerCloudStore?: CalendarPlannerStore;
+  newerClientUpdatedAt?: number;
+}
+
 export async function saveCalendarPlannerCloud(
   uid: string,
   store: CalendarPlannerStore,
   clientUpdatedAt = Date.now()
-): Promise<void> {
+): Promise<SaveCalendarPlannerCloudResult> {
   if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
+  const database = db;
   const path = `users/${uid}/appState/calendarPlanner`;
+  const ref = doc(database, 'users', uid, 'appState', 'calendarPlanner');
   const cleanStore = normalizeCalendarPlannerPayload(store);
   const payloadJson = JSON.stringify(cleanStore);
   if (payloadJson.length > 495_000) {
     throw new Error('تجاوزت بيانات التقويم الحد الأقصى للمزامنة السحابية.');
   }
+  const normalizedTs = Math.max(0, Math.round(clientUpdatedAt));
+
   try {
-    await setDoc(doc(db, 'users', uid, 'appState', 'calendarPlanner'), {
-      userId: uid,
-      stateKey: 'calendarPlanner',
-      mode: cleanStore.mode,
-      payloadJson,
-      clientUpdatedAt: Math.max(0, Math.round(clientUpdatedAt)),
-      updatedAt: serverTimestamp(),
+    return await runTransaction(database, async (tx) => {
+      const existingSnap = await tx.get(ref);
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data();
+        const serverTs =
+          typeof existingData.clientUpdatedAt === 'number' &&
+          Number.isFinite(existingData.clientUpdatedAt)
+            ? existingData.clientUpdatedAt
+            : 0;
+        if (serverTs > normalizedTs) {
+          const parsed = parseCalendarPlannerDoc(existingData);
+          return {
+            applied: false,
+            newerCloudStore: parsed.store,
+            newerClientUpdatedAt: parsed.clientUpdatedAt,
+          };
+        }
+      }
+
+      tx.set(ref, {
+        userId: uid,
+        stateKey: 'calendarPlanner',
+        mode: cleanStore.mode,
+        payloadJson,
+        clientUpdatedAt: normalizedTs,
+        updatedAt: serverTimestamp(),
+      });
+      return { applied: true };
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

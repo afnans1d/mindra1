@@ -136,17 +136,68 @@ export function hasUserStorageFileReference(
   return url.includes(`/users/${uid}`) || url.includes(`users%2F${uid}`);
 }
 
+const EMBEDDED_STORAGE_URL_REGEX =
+  /(?:gs:\/\/[^\s"'<>\\]+|https?:\/\/[^\s"'<>\\]*(?:firebasestorage\.googleapis\.com|(?:^|[./])[a-z0-9-]+\.firebasestorage\.app)[^\s"'<>\\]*)/i;
+
+export function extractLegacyStorageUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || /^data:image\//i.test(trimmed)) return null;
+  if (isFirebaseStorageUrl(trimmed)) return trimmed;
+  const match = trimmed.match(EMBEDDED_STORAGE_URL_REGEX);
+  if (match && isFirebaseStorageUrl(match[0])) {
+    return match[0];
+  }
+  return null;
+}
+
 export function findLegacyStorageReferences(
   candidates: Array<{ field: string; value: unknown }>
 ): LegacyStorageReferenceMatch[] {
   const matches: LegacyStorageReferenceMatch[] = [];
   for (const item of candidates) {
     if (typeof item.value !== 'string') continue;
-    const trimmed = item.value.trim();
-    if (!trimmed) continue;
-    if (isFirebaseStorageUrl(trimmed)) {
-      matches.push({ field: item.field, url: trimmed });
+    const foundUrl = extractLegacyStorageUrl(item.value);
+    if (foundUrl) {
+      matches.push({ field: item.field, url: foundUrl });
     }
+  }
+  return matches;
+}
+
+export function findLegacyStorageReferencesInValue(
+  basePath: string,
+  value: unknown,
+  seen = new WeakSet<object>(),
+  depth = 0
+): LegacyStorageReferenceMatch[] {
+  if (value === null || value === undefined || depth > 8) return [];
+  if (typeof value === 'string') {
+    const foundUrl = extractLegacyStorageUrl(value);
+    return foundUrl ? [{ field: basePath, url: foundUrl }] : [];
+  }
+  if (typeof value !== 'object') return [];
+  if (value instanceof Date) return [];
+  // Skip Firestore Timestamp objects safely
+  if ('toDate' in value && typeof (value as { toDate?: unknown }).toDate === 'function') {
+    return [];
+  }
+  if (seen.has(value)) return [];
+  seen.add(value);
+
+  const matches: LegacyStorageReferenceMatch[] = [];
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => {
+      matches.push(
+        ...findLegacyStorageReferencesInValue(`${basePath}[${index}]`, item, seen, depth + 1)
+      );
+    });
+    return matches;
+  }
+
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    matches.push(
+      ...findLegacyStorageReferencesInValue(`${basePath}.${key}`, nested, seen, depth + 1)
+    );
   }
   return matches;
 }
@@ -154,8 +205,8 @@ export function findLegacyStorageReferences(
 /**
  * Spark Fail-Closed Guard: MINDRA stores compressed Hero Banners directly in Firestore and has
  * zero Firebase Storage operational dependency. If legacy Firebase Storage URLs exist anywhere on
- * the account (Auth photoURL, /users/{uid}.photoURL, or heroBanner doc), deletion MUST halt explicitly
- * instead of pretending those cloud files were deleted.
+ * the account (Auth photoURL, /users/{uid}, or any subcollection document), deletion MUST halt
+ * explicitly instead of pretending those cloud files were deleted.
  */
 export function assertNoLegacyStorageReferences(
   matches: LegacyStorageReferenceMatch[],

@@ -242,7 +242,8 @@ export async function saveDailyMetric(
     gratitudeItems: GratitudeItem[];
     moments: MomentItem[];
   },
-  alreadyExists: boolean
+  alreadyExists: boolean,
+  options?: { minClientUpdatedAt?: number }
 ): Promise<DailyMetric> {
   if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
   const path = `users/${uid}/dailyMetrics/${dateKey}`;
@@ -269,6 +270,20 @@ export async function saveDailyMetric(
   };
 
   try {
+    if (typeof options?.minClientUpdatedAt === 'number') {
+      const serverSnap = await getDocFromServer(ref);
+      if (serverSnap.exists()) {
+        const serverUpdatedAt = serverSnap.data().updatedAt;
+        if (
+          serverUpdatedAt &&
+          typeof (serverUpdatedAt as Timestamp).toMillis === 'function' &&
+          (serverUpdatedAt as Timestamp).toMillis() > options.minClientUpdatedAt
+        ) {
+          return mapDailyMetricDoc(serverSnap.id, uid, serverSnap.data());
+        }
+      }
+    }
+
     if (alreadyExists) {
       try {
         await updateDoc(ref, updatePayload);

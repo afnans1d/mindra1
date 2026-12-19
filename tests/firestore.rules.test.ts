@@ -1489,6 +1489,18 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
           createdAt: Timestamp.fromMillis(1700000000000),
           updatedAt: Timestamp.fromMillis(1700000000000),
         });
+        // Legacy docs missing `userId` and with legacy doc IDs must also drain completely without orphans!
+        await setDoc(doc(db, 'users', uid, 'notes', 'n_legacy_no_userid'), {
+          title: 'ملاحظة قديمة بدون userId',
+          content: 'نص قديم',
+          createdAt: Timestamp.fromMillis(1700000000000),
+        });
+        await setDoc(doc(db, 'users', uid, 'appState', 'legacyAppKey'), {
+          legacyMode: true,
+        });
+        await setDoc(doc(db, 'users', uid, 'dailyMetrics', 'legacy_metric_key'), {
+          mood: 'calm',
+        });
       }
     });
 
@@ -1604,7 +1616,7 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         })
       );
 
-      // Verified owner (including rejected!) CAN query with userId filter & delete all 7 subcollections + /users/{uid} + lock doc
+      // Verified owner (including rejected!) CAN query unfiltered & delete ALL subcollection docs (including legacy docs missing userId) + /users/{uid} + lock doc
       const subs = [
         'devices',
         'appState',
@@ -1615,13 +1627,16 @@ describe('Official Firebase Emulator Firestore Rules Tests', () => {
         'monthlyGoals',
       ] as const;
       for (const subName of subs) {
-        const snap = await assertSucceeds(
-          getDocs(query(collection(clientDb, 'users', uid, subName), where('userId', '==', uid)))
-        );
-        expect(snap.size).toBe(1);
+        const snap = await assertSucceeds(getDocs(collection(clientDb, 'users', uid, subName)));
+        const expectedCount =
+          subName === 'notes' || subName === 'appState' || subName === 'dailyMetrics' ? 2 : 1;
+        expect(snap.size).toBe(expectedCount);
         const batch = writeBatch(clientDb);
         snap.docs.forEach((d) => batch.delete(d.ref));
         await assertSucceeds(batch.commit());
+
+        const remainingSnap = await assertSucceeds(getDocs(collection(clientDb, 'users', uid, subName)));
+        expect(remainingSnap.empty).toBe(true);
       }
 
       await assertSucceeds(deleteDoc(doc(clientDb, 'users', uid)));

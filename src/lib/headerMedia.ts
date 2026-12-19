@@ -98,14 +98,18 @@ export async function compressHeaderImageFile(
       dataUrl = encodeAt(width, height, qualitySteps[i]);
     }
 
-    if (dataUrl.length > maxDataUrlLength) {
-      const scaleDown = Math.sqrt(maxDataUrlLength / dataUrl.length) * 0.92;
-      dataUrl = encodeAt(width * scaleDown, height * scaleDown, 0.68);
+    let currentWidth = width;
+    let currentHeight = height;
+    for (let step = 0; step < 5 && dataUrl.length > maxDataUrlLength; step += 1) {
+      const scaleDown = Math.max(0.5, Math.sqrt(maxDataUrlLength / dataUrl.length) * 0.9);
+      currentWidth = Math.max(240, currentWidth * scaleDown);
+      currentHeight = Math.max(120, currentHeight * scaleDown);
+      dataUrl = encodeAt(currentWidth, currentHeight, 0.65);
     }
 
-    if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+    if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length > maxDataUrlLength) {
       throw new Error(
-        isEn ? 'Could not save the compressed image.' : 'تعذر حفظ الصورة المضغوطة.'
+        isEn ? 'Could not save the compressed image within sync size limit.' : 'تعذر ضغط الصورة ضمن الحد المسموح للمزامنة السحابية.'
       );
     }
     return dataUrl;

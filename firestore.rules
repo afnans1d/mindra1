@@ -515,7 +515,7 @@ service cloud.firestore {
           );
         allow list: if isSignedIn() && hasVerifiedEmail()
           && (
-            (request.auth.uid == userId && existing().userId == request.auth.uid)
+            request.auth.uid == userId
             || (isAdminEmail() && userId != request.auth.uid && !hasDeletionLock(request.auth.uid))
           );
 
@@ -557,8 +557,8 @@ service cloud.firestore {
 
       // Synced App State (Hero Banner & Calendar Planner)
       match /appState/{stateKey} {
-        allow get: if isValidId(userId) && stateKey in ['heroBanner', 'calendarPlanner'] && canReadOrDrainUserSubcollection(userId);
-        allow list: if canReadOrDrainUserSubcollection(userId) && existing().userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(stateKey) && (stateKey in ['heroBanner', 'calendarPlanner'] || hasDeletionLock(userId)) && canReadOrDrainUserSubcollection(userId);
+        allow list: if canReadOrDrainUserSubcollection(userId);
 
         allow create: if isValidId(userId)
           && stateKey in ['heroBanner', 'calendarPlanner']
@@ -581,13 +581,13 @@ service cloud.firestore {
           && incoming().stateKey == existing().stateKey
           && incoming().updatedAt == request.time;
 
-        allow delete: if isValidId(userId) && stateKey in ['heroBanner', 'calendarPlanner'] && canReadOrDrainUserSubcollection(userId);
+        allow delete: if isValidId(userId) && isValidId(stateKey) && (stateKey in ['heroBanner', 'calendarPlanner'] || hasDeletionLock(userId)) && canReadOrDrainUserSubcollection(userId);
       }
 
       // Habits (Gated by Active Lifetime License or Direct Verified Owner, drainable under deletion lock)
       match /habits/{habitId} {
         allow get: if isValidId(userId) && isValidId(habitId) && canReadOrDrainUserSubcollection(userId);
-        allow list: if canReadOrDrainUserSubcollection(userId) && existing().userId == request.auth.uid;
+        allow list: if canReadOrDrainUserSubcollection(userId);
 
         allow create: if isValidId(userId) && isValidId(habitId)
           && hasAppAccess(userId)
@@ -603,7 +603,7 @@ service cloud.firestore {
       // Habit Entries (Gated by Active Lifetime License or Direct Verified Owner, drainable under deletion lock)
       match /habitEntries/{entryId} {
         allow get: if isValidId(userId) && isValidId(entryId) && canReadOrDrainUserSubcollection(userId);
-        allow list: if canReadOrDrainUserSubcollection(userId) && existing().userId == request.auth.uid;
+        allow list: if canReadOrDrainUserSubcollection(userId);
 
         allow create: if isValidId(userId) && isValidId(entryId)
           && hasAppAccess(userId)
@@ -628,7 +628,7 @@ service cloud.firestore {
       // Journal Notes (Gated by Active Lifetime License or Direct Verified Owner, drainable under deletion lock)
       match /notes/{noteId} {
         allow get: if isValidId(userId) && isValidId(noteId) && canReadOrDrainUserSubcollection(userId);
-        allow list: if canReadOrDrainUserSubcollection(userId) && existing().userId == request.auth.uid;
+        allow list: if canReadOrDrainUserSubcollection(userId);
 
         allow create: if isValidId(userId) && isValidId(noteId)
           && hasAppAccess(userId)
@@ -650,8 +650,8 @@ service cloud.firestore {
 
       // Daily Metrics (Mood, Gratitude, Moments)
       match /dailyMetrics/{dateKey} {
-        allow get: if isValidId(userId) && isDateKey(dateKey) && canReadOrDrainUserSubcollection(userId);
-        allow list: if canReadOrDrainUserSubcollection(userId) && existing().userId == request.auth.uid;
+        allow get: if isValidId(userId) && (isDateKey(dateKey) || (hasDeletionLock(userId) && isValidId(dateKey))) && canReadOrDrainUserSubcollection(userId);
+        allow list: if canReadOrDrainUserSubcollection(userId);
 
         allow create: if isValidId(userId) && isDateKey(dateKey)
           && hasAppAccess(userId)
@@ -669,13 +669,13 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['mood', 'energyLevel', 'stressLevel', 'gratitudeItems', 'moments', 'updatedAt'])
           && isValidDailyMetric(incoming(), userId, dateKey);
 
-        allow delete: if isValidId(userId) && isDateKey(dateKey) && canReadOrDrainUserSubcollection(userId);
+        allow delete: if isValidId(userId) && (isDateKey(dateKey) || (hasDeletionLock(userId) && isValidId(dateKey))) && canReadOrDrainUserSubcollection(userId);
       }
 
       // Monthly Goals
       match /monthlyGoals/{goalId} {
         allow get: if isValidId(userId) && isValidId(goalId) && canReadOrDrainUserSubcollection(userId);
-        allow list: if canReadOrDrainUserSubcollection(userId) && existing().userId == request.auth.uid;
+        allow list: if canReadOrDrainUserSubcollection(userId);
 
         allow create: if isValidId(userId) && isValidId(goalId)
           && hasAppAccess(userId)

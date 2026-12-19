@@ -2653,4 +2653,61 @@ describe('Firebase Spark Client-SDK architecture, UID lock & cross-device sync',
     expect(formatted).toContain('تفعيل قفل الحذف والتحقق من الملكية');
     expect(formatted).not.toContain('Cloud Functions');
   });
+
+  it('27. Scans all user subcollections recursively for legacy Firebase Storage URLs and prevents stale local overwrites', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { findLegacyStorageReferencesInValue } = await import('../firebase');
+
+    const root = process.cwd();
+    const appStateSrc = fs.readFileSync(path.join(root, 'src/services/appStateService.ts'), 'utf8');
+    const authSvcSrc = fs.readFileSync(path.join(root, 'src/services/authService.ts'), 'utf8');
+
+    // Guard against TS 5 strict DocumentSnapshot.exists() -> never narrowing bug
+    expect(appStateSrc).not.toMatch(/if\s*\(!snap\.exists\(\)\)[\s\S]{0,160}snap\.metadata/);
+    expect(authSvcSrc).not.toMatch(/if\s*\(!snap\.exists\(\)\)[\s\S]{0,160}snap\.metadata/);
+
+    // Server-side/transactional LWW protection on heroBanner & calendarPlanner
+    expect(appStateSrc).toContain('runTransaction(');
+    expect(appStateSrc).toContain('newerCloudBanner');
+    expect(appStateSrc).toContain('newerCloudStore');
+
+    // Unfiltered subcollection drain (no where('userId', '==', uid) dependency for legacy docs)
+    expect(authSvcSrc).not.toContain("where('userId'");
+
+    // Recursive subcollection scanner catches nested/embedded Firebase Storage URLs in notes, calendarPlanner, habits, etc.
+    const nestedMatches = findLegacyStorageReferencesInValue('users/u1/notes/n1', {
+      title: 'ملاحظة قديمة',
+      content: 'شاهد https://firebasestorage.googleapis.com/v0/b/mindra-490a6/o/users%2Fu1%2Fclip.png?alt=media',
+      attachments: ['data:image/png;base64,AAA'],
+    });
+    expect(nestedMatches).toHaveLength(1);
+    expect(nestedMatches[0].field).toBe('users/u1/notes/n1.content');
+
+    const subcollectionMatches = inspectAccountLegacyStorageReferences({
+      authPhotoUrl: 'https://lh3.googleusercontent.com/a/avatar=s96-c',
+      userDocData: { photoURL: '' },
+      bannerDocData: { mode: 'custom', dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+      calendarDocData: {
+        mode: 'both',
+        payloadJson: JSON.stringify({
+          days: {
+            '2026-12-10': {
+              stickerUrl: 'gs://mindra-490a6.firebasestorage.app/users/u1/sticker.png',
+            },
+          },
+        }),
+      },
+      subcollectionDocs: [
+        {
+          path: 'users/u1/habits/h1',
+          data: { title: 'عادة', legacyCover: 'https://mindra-490a6.firebasestorage.app/v0/b/mindra-490a6/o/old.webp' },
+        },
+      ],
+    });
+    expect(subcollectionMatches.length).toBeGreaterThanOrEqual(2);
+    expect(() => assertNoLegacyStorageReferences(subcollectionMatches, 'storage')).toThrowError(
+      AccountDeletionStageError
+    );
+  });
 });

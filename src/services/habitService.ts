@@ -282,18 +282,15 @@ export async function deleteHabitWithEntries(uid: string, habitId: string): Prom
   const database = db;
   const path = `users/${uid}/habits/${habitId}`;
   try {
-    const entriesSnap = await getDocsFromServer(
-      query(collection(database, 'users', uid, 'habitEntries'), where('userId', '==', uid))
-    ).catch(async (err) => {
+    const entriesCol = collection(database, 'users', uid, 'habitEntries');
+    const entriesSnap = await getDocsFromServer(entriesCol).catch(async (err) => {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code || '').toLowerCase()
           : '';
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
       if (code.includes('unavailable') || msg.includes('client is offline') || msg.includes('unavailable')) {
-        return getDocs(
-          query(collection(database, 'users', uid, 'habitEntries'), where('userId', '==', uid))
-        );
+        return getDocs(entriesCol);
       }
       throw err;
     });
@@ -379,7 +376,8 @@ export async function upsertHabitEntry(
   habitId: string,
   dateKey: string,
   status: HabitEntryStatus,
-  alreadyExists: boolean
+  alreadyExists: boolean,
+  options?: { minClientUpdatedAt?: number }
 ): Promise<HabitEntry> {
   if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
   const entryId = `${habitId}_${dateKey}`;
@@ -400,6 +398,20 @@ export async function upsertHabitEntry(
   };
 
   try {
+    if (typeof options?.minClientUpdatedAt === 'number') {
+      const serverSnap = await getDocFromServer(ref);
+      if (serverSnap.exists()) {
+        const serverUpdatedAt = serverSnap.data().updatedAt;
+        if (
+          serverUpdatedAt &&
+          typeof (serverUpdatedAt as Timestamp).toMillis === 'function' &&
+          (serverUpdatedAt as Timestamp).toMillis() > options.minClientUpdatedAt
+        ) {
+          return mapHabitEntryDoc(serverSnap.id, uid, serverSnap.data());
+        }
+      }
+    }
+
     if (alreadyExists) {
       try {
         await updateDoc(ref, updatePayload);
@@ -455,13 +467,27 @@ export async function upsertHabitEntry(
 export async function removeHabitEntry(
   uid: string,
   habitId: string,
-  dateKey: string
+  dateKey: string,
+  options?: { minClientUpdatedAt?: number }
 ): Promise<void> {
   if (!db) throw new Error('قاعدة البيانات غير مهيأة بعد.');
   const entryId = `${habitId}_${dateKey}`;
   const path = `users/${uid}/habitEntries/${entryId}`;
+  const ref = doc(db, 'users', uid, 'habitEntries', entryId);
   try {
-    await deleteDoc(doc(db, 'users', uid, 'habitEntries', entryId));
+    if (typeof options?.minClientUpdatedAt === 'number') {
+      const serverSnap = await getDocFromServer(ref);
+      if (!serverSnap.exists()) return;
+      const serverUpdatedAt = serverSnap.data().updatedAt;
+      if (
+        serverUpdatedAt &&
+        typeof (serverUpdatedAt as Timestamp).toMillis === 'function' &&
+        (serverUpdatedAt as Timestamp).toMillis() > options.minClientUpdatedAt
+      ) {
+        return;
+      }
+    }
+    await deleteDoc(ref);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
