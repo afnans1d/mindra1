@@ -153,8 +153,8 @@ export function buildOverviewInsight(params: {
     }
   } else if (hasMoodData && report.moodAverageRate !== null) {
     headline = isEn
-      ? `No habits logged in ${scopeLabel} yet, while mood was tracked on ${formatEnDays(report.moodCount)} (${report.moodAverageRate}% avg).`
-      : `لم تُسجّل عادات في ${scopeLabel} بعد، وتم تسجيل المزاج خلال ${formatArDays(report.moodCount)} بمتوسط ${report.moodAverageRate}%.`;
+      ? `No habits logged in ${scopeLabel} yet, while mood was tracked on ${report.moodCount}/${report.periodTotalDays} days (${report.moodAverageRate}% period avg).`
+      : `لم تُسجّل عادات في ${scopeLabel} بعد، وتم تسجيل المزاج خلال ${report.moodCount}/${report.periodTotalDays} يومًا بمتوسط ${report.moodAverageRate}% من الفترة.`;
   } else {
     headline = isEn
       ? `You have ${report.goalsSummary.total} goals tracked for ${scopeLabel}.`
@@ -579,38 +579,39 @@ export function buildWellnessInsight(params: {
     const domAr = report.dominantMoodLabel ? ` (والأكثر تكرارًا «${report.dominantMoodLabel}»)` : '';
     const domEn = report.dominantMoodLabel ? ` (most often "${report.dominantMoodLabel}")` : '';
     const moodDot = isDark ? '#FFF653' : '#DFCE00';
+    const ratioLabel = `${report.moodCount}/${report.periodTotalDays}`;
 
     if (rate >= 80) {
       items.push({
         id: 'w-mood',
         accentHex: moodDot,
         text: isEn
-          ? `Mood: bright and steady at ${rate}% across ${formatEnDays(report.moodCount)}${domEn}.`
-          : `المزاج: مرتفع ومستقر بمتوسط ${rate}% خلال ${formatArDays(report.moodCount)}${domAr}.`,
+          ? `Mood: bright and steady at ${rate}% across the period (${ratioLabel} days logged)${domEn}.`
+          : `المزاج: مرتفع ومستقر بمتوسط ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${domAr}.`,
       });
     } else if (rate >= 58) {
       items.push({
         id: 'w-mood',
         accentHex: moodDot,
         text: isEn
-          ? `Mood: good and balanced at ${rate}% across ${formatEnDays(report.moodCount)}${domEn}.`
-          : `المزاج: جيد ومتوازن بمتوسط ${rate}% خلال ${formatArDays(report.moodCount)}${domAr}.`,
+          ? `Mood: good and balanced at ${rate}% across the period (${ratioLabel} days logged)${domEn}.`
+          : `المزاج: جيد ومتوازن بمتوسط ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${domAr}.`,
       });
     } else if (rate >= 40) {
       items.push({
         id: 'w-mood',
         accentHex: moodDot,
         text: isEn
-          ? `Mood: somewhat fluctuated at ${rate}% across ${formatEnDays(report.moodCount)}${domEn}. Keep lighter expectations on tiring days.`
-          : `المزاج: متقلب قليلًا بمتوسط ${rate}% خلال ${formatArDays(report.moodCount)}${domAr}؛ خفّف الضغط على نفسك في الأيام المرهقة.`,
+          ? `Mood: ${rate}% across the period (${ratioLabel} days logged)${domEn}. Keep lighter expectations on tiring days.`
+          : `المزاج: ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${domAr}؛ خفّف الضغط على نفسك في الأيام المرهقة.`,
       });
     } else {
       items.push({
         id: 'w-mood',
         accentHex: moodDot,
         text: isEn
-          ? `Mood: lower than usual at ${rate}% across ${formatEnDays(report.moodCount)}${domEn}. Prioritize rest and simpler routines.`
-          : `المزاج: منخفض بمتوسط ${rate}% خلال ${formatArDays(report.moodCount)}${domAr}؛ امنح نفسك مساحة راحة وأولويات أخف.`,
+          ? `Mood: ${rate}% across the period (${ratioLabel} days logged)${domEn}.`
+          : `المزاج: ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${domAr}.`,
       });
     }
   }
@@ -620,29 +621,30 @@ export function buildWellnessInsight(params: {
     const rate = report.energyAverageRate;
     const lowNoteAr = lowEnergyDays >= 2 ? ` (${formatArDays(lowEnergyDays)} بطاقة منخفضة)` : '';
     const lowNoteEn = lowEnergyDays >= 2 ? ` (${formatEnDays(lowEnergyDays)} with low energy)` : '';
+    const ratioLabel = `${report.energyCount}/${report.periodTotalDays}`;
     if (rate >= 75) {
       items.push({
         id: 'w-energy',
         accentHex: '#BCDF45',
         text: isEn
-          ? `Energy: high at ${rate}% across ${formatEnDays(report.energyCount)} — good capacity for demanding habits.`
-          : `الطاقة: عالية بمتوسط ${rate}% خلال ${formatArDays(report.energyCount)}، مما يدعم إنجاز المهام والعادات الأهم.`,
+          ? `Energy: high at ${rate}% across the period (${ratioLabel} days logged) — good capacity for demanding habits.`
+          : `الطاقة: عالية بمتوسط ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)، مما يدعم إنجاز المهام والعادات الأهم.`,
       });
     } else if (rate >= 45) {
       items.push({
         id: 'w-energy',
         accentHex: '#BCDF45',
         text: isEn
-          ? `Energy: moderate at ${rate}% across ${formatEnDays(report.energyCount)}${lowNoteEn}. Schedule key habits during your peak hours.`
-          : `الطاقة: متوسطة بمتوسط ${rate}% خلال ${formatArDays(report.energyCount)}${lowNoteAr}؛ ضع عاداتك الأساسية في أوقات نشاطك.`,
+          ? `Energy: moderate at ${rate}% across the period (${ratioLabel} days logged)${lowNoteEn}. Schedule key habits during your peak hours.`
+          : `الطاقة: متوسطة بمتوسط ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${lowNoteAr}؛ ضع عاداتك الأساسية في أوقات نشاطك.`,
       });
     } else {
       items.push({
         id: 'w-energy',
         accentHex: '#BCDF45',
         text: isEn
-          ? `Energy: low at ${rate}% across ${formatEnDays(report.energyCount)}${lowNoteEn}. Review sleep timing and recovery breaks.`
-          : `الطاقة: منخفضة بمتوسط ${rate}% خلال ${formatArDays(report.energyCount)}${lowNoteAr}؛ راجع جودة النوم وفترات الاستراحة.`,
+          ? `Energy: ${rate}% across the period (${ratioLabel} days logged)${lowNoteEn}.`
+          : `الطاقة: ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${lowNoteAr}.`,
       });
     }
   }
@@ -653,30 +655,31 @@ export function buildWellnessInsight(params: {
     const highNoteAr = highStressDays >= 2 ? ` (منها ${formatArDays(highStressDays)} بتوتر عالٍ)` : '';
     const highNoteEn =
       highStressDays >= 2 ? ` (including ${formatEnDays(highStressDays)} of high stress)` : '';
+    const ratioLabel = `${report.stressCount}/${report.periodTotalDays}`;
 
     if (rate >= 65) {
       items.push({
         id: 'w-stress',
         accentHex: '#F86C0D',
         text: isEn
-          ? `Stress: elevated at ${rate}% in ${scopeLabel} across ${formatEnDays(report.stressCount)}${highNoteEn}. Trim non-essential tasks where possible.`
-          : `التوتر: مرتفع نسبيًا في ${scopeLabel} بمتوسط ${rate}% خلال ${formatArDays(report.stressCount)}${highNoteAr}؛ حاول تقليل الالتزامات غير الضرورية.`,
+          ? `Stress: elevated at ${rate}% in ${scopeLabel} (${ratioLabel} days logged)${highNoteEn}. Trim non-essential tasks where possible.`
+          : `التوتر: مرتفع نسبيًا في ${scopeLabel} بمتوسط ${rate}% (${ratioLabel} يومًا مسجّلًا)${highNoteAr}؛ حاول تقليل الالتزامات غير الضرورية.`,
       });
     } else if (rate >= 40) {
       items.push({
         id: 'w-stress',
         accentHex: '#F86C0D',
         text: isEn
-          ? `Stress: moderate at ${rate}% in ${scopeLabel} across ${formatEnDays(report.stressCount)}${highNoteEn} — manageable overall with a few busy days.`
-          : `التوتر: متوسط في ${scopeLabel} بمتوسط ${rate}% خلال ${formatArDays(report.stressCount)}${highNoteAr}، مع بعض الأيام الضاغطة.`,
+          ? `Stress: moderate at ${rate}% in ${scopeLabel} (${ratioLabel} days logged)${highNoteEn}.`
+          : `التوتر: متوسط في ${scopeLabel} بمتوسط ${rate}% (${ratioLabel} يومًا مسجّلًا)${highNoteAr}.`,
       });
     } else {
       items.push({
         id: 'w-stress',
         accentHex: '#F86C0D',
         text: isEn
-          ? `Stress: low and calm at ${rate}% in ${scopeLabel} across ${formatEnDays(report.stressCount)} — a healthy pace.`
-          : `التوتر: منخفض وهادئ في ${scopeLabel} بمتوسط ${rate}% خلال ${formatArDays(report.stressCount)}، وهو مؤشر مريح.`,
+          ? `Stress: ${rate}% in ${scopeLabel} (${ratioLabel} days logged)${highNoteEn}.`
+          : `التوتر: ${rate}% في ${scopeLabel} (${ratioLabel} يومًا مسجّلًا)${highNoteAr}.`,
       });
     }
   }

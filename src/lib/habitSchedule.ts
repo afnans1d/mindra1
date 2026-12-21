@@ -6,7 +6,7 @@ import type {
 } from '../types/habit';
 import type { MonthlyGoal, MonthlyGoalsSummary } from '../types/goals';
 import type { LocaleCode, WeekStartDay } from '../types/user';
-import { getDayOfWeek, getWeekDateKeys, toLocalDateKey } from './dateUtils';
+import { addDays, getDayOfWeek, getWeekDateKeys, toLocalDateKey } from './dateUtils';
 
 /**
  * Deduplicates entries by deterministic `${habitId}_${dateKey}` key, keeping the latest record.
@@ -53,10 +53,14 @@ export function isHabitActiveOnDate(habit: Habit, dateKey: string, entryMap?: Ma
 }
 
 /**
- * Computes habit adherence over [startDateKey, endDateKey] inclusive using ONLY
- * explicitly logged entries. Unlogged (blank) days are never counted in `dueDays`
- * or penalized as missed. `skipped` entries are tracked separately and excluded
- * from the denominator.
+ * Computes habit adherence over the full [startDateKey, endDateKey] period
+ * (e.g., all scheduled days in the month) so completing a daily habit once in a
+ * 31-day month reports 1/31 (3%), never 100%.
+ * - Completely unlogged habits (zero entries in range) return `adherenceRate: null`
+ *   and `dueDays: 0` so untouched habits cleanly render "—".
+ * - `skipped` entries are excluded from `dueDays`.
+ * - For `weekly_target`, each week intersecting the range contributes up to
+ *   `Math.min(weeklyTarget, nonSkippedDaysInRange)`.
  */
 export function calculateHabitAdherence(
   habit: Habit,
@@ -64,7 +68,7 @@ export function calculateHabitAdherence(
   startDateKey: string,
   endDateKey: string,
   _todayKey: string = toLocalDateKey(),
-  _weekStartsOn: WeekStartDay = 6
+  weekStartsOn: WeekStartDay = 6
 ): HabitAdherenceSummary {
   const entryMap = entries instanceof Map ? entries : buildEntryMap(entries);
 
@@ -72,31 +76,75 @@ export function calculateHabitAdherence(
     return { dueDays: 0, completedDays: 0, skippedDays: 0, missedDays: 0, adherenceRate: null };
   }
 
-  let dueDays = 0;
+  let hasAnyLog = false;
   let completedUnits = 0;
   let skippedDays = 0;
   let missedDays = 0;
+  const skippedDateSet = new Set<string>();
 
   for (const entry of entryMap.values()) {
     if (entry.habitId !== habit.id) continue;
     if (entry.dateKey < startDateKey || entry.dateKey > endDateKey) continue;
 
+    hasAnyLog = true;
     if (entry.status === 'skipped') {
       skippedDays += 1;
+      skippedDateSet.add(entry.dateKey);
     } else if (entry.status === 'done') {
-      dueDays += 1;
       completedUnits += 1;
     } else if (entry.status === 'half') {
-      dueDays += 1;
       completedUnits += 0.5;
     } else if (entry.status === 'missed') {
-      dueDays += 1;
       missedDays += 1;
     }
   }
 
+  if (!hasAnyLog) {
+    return {
+      dueDays: 0,
+      completedDays: 0,
+      skippedDays: 0,
+      missedDays: 0,
+      adherenceRate: null,
+    };
+  }
+
+  let dueDays = 0;
+  if (habit.frequencyType === 'weekly_target') {
+    const weeklyGoal = Math.max(1, habit.weeklyTarget || 1);
+    const weekNonSkippedCounts = new Map<string, number>();
+    let cursor = startDateKey;
+    while (cursor <= endDateKey) {
+      if (!skippedDateSet.has(cursor)) {
+        const weekStart = getWeekDateKeys(cursor, weekStartsOn)[0];
+        weekNonSkippedCounts.set(weekStart, (weekNonSkippedCounts.get(weekStart) ?? 0) + 1);
+      }
+      cursor = addDays(cursor, 1);
+    }
+    for (const nonSkippedCount of weekNonSkippedCounts.values()) {
+      dueDays += Math.min(weeklyGoal, nonSkippedCount);
+    }
+  } else if (habit.frequencyType === 'specific_days' && habit.targetDays.length > 0) {
+    let cursor = startDateKey;
+    while (cursor <= endDateKey) {
+      if (!skippedDateSet.has(cursor) && habit.targetDays.includes(getDayOfWeek(cursor))) {
+        dueDays += 1;
+      }
+      cursor = addDays(cursor, 1);
+    }
+  } else {
+    let cursor = startDateKey;
+    while (cursor <= endDateKey) {
+      if (!skippedDateSet.has(cursor)) {
+        dueDays += 1;
+      }
+      cursor = addDays(cursor, 1);
+    }
+  }
+
   const completedDays = Math.round(completedUnits * 10) / 10;
-  const adherenceRate = dueDays > 0 ? Math.round((completedUnits / dueDays) * 100) : null;
+  const adherenceRate =
+    dueDays > 0 ? Math.min(100, Math.round((completedUnits / dueDays) * 100)) : null;
 
   return {
     dueDays,

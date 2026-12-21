@@ -979,8 +979,8 @@ export const OverviewMultiLineChart: React.FC<{
       points={normalizedPoints}
       ariaLabel={t('مخطط ملخص الأداء', 'Performance overview chart')}
       guideNote={t(
-        'تُحسب المتوسطات من الأيام المسجّلة فقط؛ الأيام غير المسجّلة ينزل خطها للأسفل دون أن تنقص نسبتك.',
-        'Averages count logged days only; unlogged days rest on the baseline without lowering your rate.'
+        'تُحسب جميع النسب على كامل أيام الفترة المختارة (الشهر أو السنة) حتى تعكس الانتظام الحقيقي.',
+        'All averages are calculated across the full selected period (month or year) to reflect true consistency.'
       )}
       isDark={isDark}
     />
@@ -1094,8 +1094,8 @@ export const WellnessMultiLineChart: React.FC<{
       points={normalizedPoints}
       ariaLabel={t('مخطط المزاج والطاقة والتوتر', 'Mood, energy and stress chart')}
       guideNote={t(
-        'تُحسب المتوسطات من الأيام المسجّلة فقط والأيام الفارغة ينزل خطها للأسفل؛ ارتفاع المزاج والطاقة أفضل، وانخفاض التوتر يعني هدوءًا أكبر.',
-        'Averages count logged days only and empty days rest on the baseline; higher mood & energy are better, lower stress is calmer.'
+        'تُحسب متوسطات المزاج والطاقة والتوتر على كامل أيام الفترة المختارة (الشهر أو السنة)؛ ارتفاع المزاج والطاقة أفضل، وانخفاض التوتر يعني هدوءًا أكبر.',
+        'Mood, energy, and stress averages are calculated across the full selected period (month or year); higher mood & energy are better, lower stress is calmer.'
       )}
       isDark={isDark}
     />

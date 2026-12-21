@@ -155,11 +155,9 @@ select:focus-visible {
     inset 0 0.5px 0 rgba(255, 255, 255, 0.18);
 }
 
-/* Opaque-enough sticky table column matching card surface seamlessly so scrolled numbers never bleed through */
+/* Solid opaque sticky surface matching card seamlessly so iOS Safari RTL never flickers or bleeds */
 .ios-glass-sticky {
-  background-color: var(--glass-sticky);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background-color: var(--bg-surface);
 }
 
 /* Sleek iOS Scrollbars */

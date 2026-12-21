@@ -983,215 +983,269 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
           </div>
         </div>
 
-        {/* Full 30/31-Day Matrix Table */}
+        {/* Full 30/31-Day Matrix Table (split fixed habit pane + scrollable pane for rock-solid iOS Safari RTL) */}
         <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
-          <div ref={scrollRef} className="ios-scroll-x pb-1">
-            <table className="w-full border-separate border-spacing-0 text-xs">
-              <thead>
-                <tr>
-                  <th
-                    className={`sticky z-20 ios-glass-sticky py-3 px-2.5 sm:py-3.5 sm:px-3.5 font-bold text-[var(--text-secondary)] border-b border-[var(--border-hairline)] ${
-                      isRtl
-                        ? 'right-0 text-right border-l shadow-[-4px_0_10px_-8px_rgba(0,0,0,0.14)] dark:shadow-[-4px_0_12px_-6px_rgba(0,0,0,0.72)]'
-                        : 'left-0 text-left border-r shadow-[4px_0_10px_-8px_rgba(0,0,0,0.14)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)]'
-                    } ${
-                      compactHabitCol
-                        ? 'w-[54px] min-w-[54px] max-w-[54px] text-center'
-                        : 'w-[152px] min-w-[152px] max-w-[162px] sm:w-[215px] sm:min-w-[215px] sm:max-w-[240px]'
+          {habitsList.length === 0 ? (
+            <div className="px-4 py-8 text-center text-sm text-[var(--text-muted)]">
+              {type === 'positive'
+                ? t(
+                    'اضغط «+ إضافة عادة إيجابية» لإضافة أول عادة في جدولك.',
+                    'Tap "+ Add positive habit" to add your first habit.'
+                  )
+                : t(
+                    'لا توجد عادات سلبية مسجلة حاليًا.',
+                    'No negative habits tracked yet.'
+                  )}
+            </div>
+          ) : (() => {
+            const habitRowsMeta = habitsList.map((habit) => ({
+              habit,
+              palette: PASTEL_PALETTE[habit.color],
+              adherence: calculateHabitAdherence(
+                habit,
+                entryMap,
+                monthStartKey,
+                monthEndKey,
+                todayKey,
+                weekStartsOn
+              ),
+              streak: calculateHabitStreak(habit, entryMap, todayKey, weekStartsOn),
+            }));
+            const cellSideBorder = isRtl ? 'border-l' : 'border-r';
+
+            return (
+              <div className="flex w-full min-w-0 items-stretch">
+                {/* Fixed Non-Scrolling Habit Title Pane */}
+                <div
+                  className={`shrink-0 z-10 bg-[var(--bg-surface)] ${
+                    isRtl
+                      ? 'border-l border-[var(--border-hairline)] shadow-[-4px_0_12px_-8px_rgba(0,0,0,0.16)] dark:shadow-[-4px_0_14px_-6px_rgba(0,0,0,0.75)]'
+                      : 'border-r border-[var(--border-hairline)] shadow-[4px_0_12px_-8px_rgba(0,0,0,0.16)] dark:shadow-[4px_0_14px_-6px_rgba(0,0,0,0.75)]'
+                  } ${
+                    compactHabitCol
+                      ? 'w-[54px]'
+                      : 'w-[144px] sm:w-[215px]'
+                  }`}
+                >
+                  <div
+                    className={`h-[44px] sm:h-[48px] px-2.5 sm:px-3.5 flex items-center text-xs font-bold text-[var(--text-secondary)] border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] ${
+                      compactHabitCol ? 'justify-center' : isRtl ? 'justify-start text-right' : 'justify-start text-left'
                     }`}
                   >
                     {compactHabitCol ? '•' : t('العادة', 'Habit')}
-                  </th>
-                  {monthDates.map((dk) => {
-                    const dayNum = Number(dk.slice(8, 10));
-                    return (
-                      <th
-                        key={dk}
-                        className={`px-1 sm:px-1.5 py-3 sm:py-3.5 text-center font-bold tabular-nums min-w-[42px] sm:min-w-[48px] border-b ${
-                          isRtl ? 'border-l' : 'border-r'
-                        } border-[var(--border-hairline)] bg-[var(--bg-surface-subtle)]/55 text-[var(--text-primary)]`}
-                      >
-                        {dayNum}
-                      </th>
-                    );
-                  })}
-                  <th
-                    className={`py-3 sm:py-3.5 px-3 text-center font-bold text-[var(--text-secondary)] whitespace-nowrap bg-[var(--bg-surface-subtle)]/55 border-b ${
-                      isRtl ? 'border-l' : 'border-r'
-                    } border-[var(--border-hairline)]`}
-                  >
-                    {t('الإنجاز', 'Rate')}
-                  </th>
-                  <th
-                    className={`py-3 sm:py-3.5 px-3 text-center font-bold text-[var(--text-secondary)] whitespace-nowrap bg-[var(--bg-surface-subtle)]/55 border-b ${
-                      isRtl ? 'border-l' : 'border-r'
-                    } border-[var(--border-hairline)]`}
-                  >
-                    {t('الحالة', 'Status')}
-                  </th>
-                  <th className="py-3 sm:py-3.5 px-3 text-center font-bold text-[var(--text-secondary)] whitespace-nowrap bg-[var(--bg-surface-subtle)]/55 border-b border-[var(--border-hairline)]">
-                    {t('مدة الالتزام', 'Streak')}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {habitsList.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={monthDates.length + 4}
-                      className="px-4 py-8 text-center text-sm text-[var(--text-muted)]"
-                    >
-                      {type === 'positive'
-                        ? t(
-                            'اضغط «+ إضافة عادة إيجابية» لإضافة أول عادة في جدولك.',
-                            'Tap "+ Add positive habit" to add your first habit.'
-                          )
-                        : t(
-                            'لا توجد عادات سلبية مسجلة حاليًا.',
-                            'No negative habits tracked yet.'
-                          )}
-                    </td>
-                  </tr>
-                ) : (
-                  habitsList.map((habit, idx) => {
-                    const habitPalette = PASTEL_PALETTE[habit.color];
-                    const menuOpen = habitMenu?.habit.id === habit.id;
-                    const isLastRow = idx === habitsList.length - 1;
-                    const rowBottomBorder = isLastRow
-                      ? ''
-                      : 'border-b border-[var(--border-hairline)]';
-                    const cellSideBorder = isRtl ? 'border-l' : 'border-r';
-                    const adherence = calculateHabitAdherence(
-                      habit,
-                      entryMap,
-                      monthStartKey,
-                      monthEndKey,
-                      todayKey,
-                      weekStartsOn
-                    );
-                    const streak = calculateHabitStreak(habit, entryMap, todayKey, weekStartsOn);
-                    const statusSummary = getHabitStatusSummary(
-                      adherence.adherenceRate,
-                      adherence.completedDays,
-                      adherence.missedDays,
-                      locale
-                    );
+                  </div>
 
+                  {habitRowsMeta.map(({ habit, palette }, idx) => {
+                    const menuOpen = habitMenu?.habit.id === habit.id;
+                    const isLastRow = idx === habitRowsMeta.length - 1;
                     return (
-                      <tr key={habit.id}>
-                        {/* Sticky Habit Title Column */}
-                        <td
-                          title={`${habit.title} — ${formatHabitFrequencyLabel(habit, locale)}`}
-                          className={`sticky z-20 ios-glass-sticky py-2.5 px-2 sm:py-3.5 sm:px-3.5 border-[var(--border-hairline)] ${
-                            isRtl
-                              ? 'right-0 border-l shadow-[-4px_0_10px_-8px_rgba(0,0,0,0.14)] dark:shadow-[-4px_0_12px_-6px_rgba(0,0,0,0.72)]'
-                              : 'left-0 border-r shadow-[4px_0_10px_-8px_rgba(0,0,0,0.14)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)]'
-                          } ${
-                            compactHabitCol
-                              ? 'w-[54px] min-w-[54px] max-w-[54px]'
-                              : 'w-[152px] min-w-[152px] max-w-[162px] sm:w-[215px] sm:min-w-[215px] sm:max-w-[240px]'
-                          } ${rowBottomBorder}`}
-                        >
-                          {compactHabitCol ? (
-                            <div className="flex flex-col items-center justify-center gap-1">
+                      <div
+                        key={habit.id}
+                        title={`${habit.title} — ${formatHabitFrequencyLabel(habit, locale)}`}
+                        className={`h-[68px] sm:h-[72px] px-2 sm:px-3.5 flex items-center bg-[var(--bg-surface)] ${
+                          isLastRow ? '' : 'border-b border-[var(--border-hairline)]'
+                        }`}
+                      >
+                        {compactHabitCol ? (
+                          <div className="flex w-full flex-col items-center justify-center gap-1">
+                            <span
+                              className="h-3 w-3 rounded-full shrink-0"
+                              style={getLiquidGlassOrbStyle({
+                                lightHex: palette.bgHex,
+                                swatchHex: palette.swatchHex,
+                                selected: true,
+                                isDark,
+                                compact: true,
+                              })}
+                            />
+                            <button
+                              type="button"
+                              data-habit-menu-trigger="true"
+                              aria-expanded={menuOpen}
+                              onClick={(e) =>
+                                openHabitActionMenu(e, habit, idx, habitsList.length)
+                              }
+                              aria-label={t(`خيارات ${habit.title}`, `Options for ${habit.title}`)}
+                              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--accent-primary)] hover:bg-[var(--bg-surface-subtle)]"
+                            >
+                              <MoreHorizontal className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex w-full items-center justify-between gap-1 sm:gap-2 min-w-0">
+                            <div className="flex items-center gap-1.5 sm:gap-2.5 flex-1 min-w-0">
                               <span
-                                className="h-3 w-3 rounded-full shrink-0"
+                                className="h-2.5 w-2.5 sm:h-3 sm:w-3 rounded-full shrink-0"
                                 style={getLiquidGlassOrbStyle({
-                                  lightHex: habitPalette.bgHex,
-                                  swatchHex: habitPalette.swatchHex,
+                                  lightHex: palette.bgHex,
+                                  swatchHex: palette.swatchHex,
                                   selected: true,
                                   isDark,
                                   compact: true,
                                 })}
                               />
-                              <button
-                                type="button"
-                                data-habit-menu-trigger="true"
-                                aria-expanded={menuOpen}
-                                onClick={(e) =>
-                                  openHabitActionMenu(e, habit, idx, habitsList.length)
-                                }
-                                aria-label={t(`خيارات ${habit.title}`, `Options for ${habit.title}`)}
-                                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--accent-primary)] hover:bg-[var(--bg-surface-subtle)]"
-                              >
-                                <MoreHorizontal className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-between gap-1 sm:gap-2 min-w-0">
-                              <div className="flex items-center gap-1.5 sm:gap-2.5 flex-1 min-w-0">
-                                <span
-                                  className="h-2.5 w-2.5 sm:h-3 sm:w-3 rounded-full shrink-0"
-                                  style={getLiquidGlassOrbStyle({
-                                    lightHex: habitPalette.bgHex,
-                                    swatchHex: habitPalette.swatchHex,
-                                    selected: true,
-                                    isDark,
-                                    compact: true,
-                                  })}
-                                />
-                                <div className="flex-1 min-w-0">
-                                  <p className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] line-clamp-2 break-words leading-snug">
-                                    {habit.title}
-                                  </p>
-                                  <p className="sm:hidden mt-0.5 text-[10px] font-medium leading-tight text-[var(--text-muted)] truncate">
-                                    {formatCompactHabitFrequencyLabel(habit, locale)}
-                                  </p>
-                                  <p className="hidden sm:block mt-0.5 text-[11px] font-medium leading-snug text-[var(--text-muted)] truncate">
-                                    {formatHabitFrequencyLabel(habit, locale)}
-                                  </p>
-                                </div>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] line-clamp-2 break-words leading-snug">
+                                  {habit.title}
+                                </p>
+                                <p className="sm:hidden mt-0.5 text-[10px] font-medium leading-tight text-[var(--text-muted)] truncate">
+                                  {formatCompactHabitFrequencyLabel(habit, locale)}
+                                </p>
+                                <p className="hidden sm:block mt-0.5 text-[11px] font-medium leading-snug text-[var(--text-muted)] truncate">
+                                  {formatHabitFrequencyLabel(habit, locale)}
+                                </p>
                               </div>
-
-                              <button
-                                type="button"
-                                data-habit-menu-trigger="true"
-                                aria-expanded={menuOpen}
-                                onClick={(e) =>
-                                  openHabitActionMenu(e, habit, idx, habitsList.length)
-                                }
-                                aria-label={t(`خيارات ${habit.title}`, `Options for ${habit.title}`)}
-                                className="flex h-6 w-6 sm:h-8 sm:w-8 items-center justify-center rounded-full text-[var(--accent-primary)] hover:bg-[var(--bg-surface-subtle)] shrink-0"
-                              >
-                                <MoreHorizontal className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                              </button>
                             </div>
-                          )}
-                        </td>
 
-                        {/* Full 30/31 Day Circles */}
+                            <button
+                              type="button"
+                              data-habit-menu-trigger="true"
+                              aria-expanded={menuOpen}
+                              onClick={(e) =>
+                                openHabitActionMenu(e, habit, idx, habitsList.length)
+                              }
+                              aria-label={t(`خيارات ${habit.title}`, `Options for ${habit.title}`)}
+                              className="flex h-6 w-6 sm:h-8 sm:w-8 items-center justify-center rounded-full text-[var(--accent-primary)] hover:bg-[var(--bg-surface-subtle)] shrink-0"
+                            >
+                              <MoreHorizontal className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Independently Scrollable Days + Monthly Summary Table (zero sticky elements inside) */}
+                <div ref={scrollRef} className="flex-1 min-w-0 ios-scroll-x">
+                  <table className="min-w-max w-full border-separate border-spacing-0 text-xs">
+                    <thead>
+                      <tr className="h-[44px] sm:h-[48px]">
                         {monthDates.map((dk) => {
-                          const scheduled = isHabitScheduledForMatrixCell(habit, dk);
-                          const status = entryMap.get(`${habit.id}_${dk}`)?.status;
-                          const isSelectedCell =
-                            selectedCell?.habit.id === habit.id && selectedCell?.dateKey === dk;
-                          const dayCellBorder = `${rowBottomBorder} ${cellSideBorder} border-[var(--border-hairline)]`;
                           const dayNum = Number(dk.slice(8, 10));
+                          return (
+                            <th
+                              key={dk}
+                              className={`h-[44px] sm:h-[48px] px-1 sm:px-1.5 text-center font-bold tabular-nums min-w-[42px] sm:min-w-[48px] border-b ${cellSideBorder} border-[var(--border-hairline)] bg-[var(--bg-surface-subtle)]/55 text-[var(--text-primary)]`}
+                            >
+                              {dayNum}
+                            </th>
+                          );
+                        })}
+                        <th
+                          className={`h-[44px] sm:h-[48px] px-3 text-center font-bold text-[var(--text-secondary)] whitespace-nowrap bg-[var(--bg-surface-subtle)]/55 border-b ${cellSideBorder} border-[var(--border-hairline)]`}
+                        >
+                          {t('الإنجاز', 'Rate')}
+                        </th>
+                        <th
+                          className={`h-[44px] sm:h-[48px] px-3 text-center font-bold text-[var(--text-secondary)] whitespace-nowrap bg-[var(--bg-surface-subtle)]/55 border-b ${cellSideBorder} border-[var(--border-hairline)]`}
+                        >
+                          {t('الحالة', 'Status')}
+                        </th>
+                        <th className="h-[44px] sm:h-[48px] px-3 text-center font-bold text-[var(--text-secondary)] whitespace-nowrap bg-[var(--bg-surface-subtle)]/55 border-b border-[var(--border-hairline)]">
+                          {t('مدة الالتزام', 'Streak')}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {habitRowsMeta.map(({ habit, adherence, streak }, idx) => {
+                        const isLastRow = idx === habitRowsMeta.length - 1;
+                        const rowBottomBorder = isLastRow
+                          ? ''
+                          : 'border-b border-[var(--border-hairline)]';
+                        const statusSummary = getHabitStatusSummary(
+                          adherence.adherenceRate,
+                          adherence.completedDays,
+                          adherence.missedDays,
+                          locale
+                        );
 
-                          if (!scheduled) {
-                            return (
-                              <td
-                                key={dk}
-                                className={`px-1 sm:px-1.5 py-2 sm:py-2.5 text-center ${dayCellBorder}`}
-                              >
-                                <button
-                                  type="button"
-                                  data-matrix-cell="true"
-                                  aria-expanded={isSelectedCell}
-                                  onClick={(e) =>
-                                    handleToggleSelectedCell(habit, dk, e.currentTarget)
-                                  }
-                                  title={t(
-                                    `${habit.title} — يوم ${dayNum} (يوم راحة)`,
-                                    `${habit.title} — Day ${dayNum} (Rest day)`
-                                  )}
-                                  aria-label={t(
-                                    `${habit.title} يوم ${dayNum}`,
-                                    `${habit.title} day ${dayNum}`
-                                  )}
-                                  className="inline-flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95"
+                        return (
+                          <tr key={habit.id} className="h-[68px] sm:h-[72px]">
+                            {/* Full 30/31 Day Circles */}
+                            {monthDates.map((dk) => {
+                              const scheduled = isHabitScheduledForMatrixCell(habit, dk);
+                              const status = entryMap.get(`${habit.id}_${dk}`)?.status;
+                              const isSelectedCell =
+                                selectedCell?.habit.id === habit.id && selectedCell?.dateKey === dk;
+                              const dayCellBorder = `${rowBottomBorder} ${cellSideBorder} border-[var(--border-hairline)]`;
+                              const dayNum = Number(dk.slice(8, 10));
+
+                              if (!scheduled) {
+                                return (
+                                  <td
+                                    key={dk}
+                                    className={`h-[68px] sm:h-[72px] px-1 sm:px-1.5 text-center align-middle ${dayCellBorder}`}
+                                  >
+                                    <button
+                                      type="button"
+                                      data-matrix-cell="true"
+                                      aria-expanded={isSelectedCell}
+                                      onClick={(e) =>
+                                        handleToggleSelectedCell(habit, dk, e.currentTarget)
+                                      }
+                                      title={t(
+                                        `${habit.title} — يوم ${dayNum} (يوم راحة)`,
+                                        `${habit.title} — Day ${dayNum} (Rest day)`
+                                      )}
+                                      aria-label={t(
+                                        `${habit.title} يوم ${dayNum}`,
+                                        `${habit.title} day ${dayNum}`
+                                      )}
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95"
+                                    >
+                                      {status ? (
+                                        <span
+                                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-transform duration-150 ${
+                                            isSelectedCell
+                                              ? 'scale-110 ring-2 ring-[var(--accent-primary)]/45 ring-offset-2 ring-offset-[var(--bg-surface)]'
+                                              : ''
+                                          }`}
+                                          style={getStatusCircleStyle(status, isDark)}
+                                        >
+                                          {renderStatusGlyph(status, 'sm', 'currentColor')}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className={`h-2 w-2 rounded-full block transition-transform duration-150 ${
+                                            isSelectedCell
+                                              ? 'scale-150 ring-4 ring-[var(--accent-primary)]/25'
+                                              : ''
+                                          }`}
+                                          style={{
+                                            backgroundColor: isDark
+                                              ? 'rgba(209, 191, 243, 0.78)'
+                                              : 'rgba(147, 118, 212, 0.45)',
+                                          }}
+                                        />
+                                      )}
+                                    </button>
+                                  </td>
+                                );
+                              }
+
+                              return (
+                                <td
+                                  key={dk}
+                                  className={`h-[68px] sm:h-[72px] px-1 sm:px-1.5 text-center align-middle ${dayCellBorder}`}
                                 >
-                                  {status ? (
+                                  <button
+                                    type="button"
+                                    data-matrix-cell="true"
+                                    aria-expanded={isSelectedCell}
+                                    onClick={(e) =>
+                                      handleToggleSelectedCell(habit, dk, e.currentTarget)
+                                    }
+                                    title={t(
+                                      `${habit.title} — يوم ${dayNum}`,
+                                      `${habit.title} — Day ${dayNum}`
+                                    )}
+                                    aria-label={t(
+                                      `${habit.title} يوم ${dayNum}`,
+                                      `${habit.title} day ${dayNum}`
+                                    )}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95"
+                                  >
                                     <span
                                       className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-transform duration-150 ${
                                         isSelectedCell
@@ -1202,128 +1256,79 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                                     >
                                       {renderStatusGlyph(status, 'sm', 'currentColor')}
                                     </span>
-                                  ) : (
-                                    <span
-                                      className={`h-2 w-2 rounded-full block transition-transform duration-150 ${
-                                        isSelectedCell
-                                          ? 'scale-150 ring-4 ring-[var(--accent-primary)]/25'
-                                          : ''
-                                      }`}
-                                      style={{
-                                        backgroundColor: isDark
-                                          ? 'rgba(209, 191, 243, 0.78)'
-                                          : 'rgba(147, 118, 212, 0.45)',
-                                      }}
-                                    />
-                                  )}
-                                </button>
-                              </td>
-                            );
-                          }
+                                  </button>
+                                </td>
+                              );
+                            })}
 
-                          return (
+                            {/* Completion Rate Column */}
                             <td
-                              key={dk}
-                              className={`px-1 sm:px-1.5 py-2 sm:py-2.5 text-center ${dayCellBorder}`}
+                              className={`h-[68px] sm:h-[72px] px-3 text-center align-middle whitespace-nowrap ${cellSideBorder} border-[var(--border-hairline)] tabular-nums ${rowBottomBorder}`}
                             >
-                              <button
-                                type="button"
-                                data-matrix-cell="true"
-                                aria-expanded={isSelectedCell}
-                                onClick={(e) =>
-                                  handleToggleSelectedCell(habit, dk, e.currentTarget)
-                                }
-                                title={t(
-                                  `${habit.title} — يوم ${dayNum}`,
-                                  `${habit.title} — Day ${dayNum}`
-                                )}
-                                aria-label={t(
-                                  `${habit.title} يوم ${dayNum}`,
-                                  `${habit.title} day ${dayNum}`
-                                )}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95"
-                              >
-                                <span
-                                  className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-transform duration-150 ${
-                                    isSelectedCell
-                                      ? 'scale-110 ring-2 ring-[var(--accent-primary)]/45 ring-offset-2 ring-offset-[var(--bg-surface)]'
-                                      : ''
-                                  }`}
-                                  style={getStatusCircleStyle(status, isDark)}
+                              <div className="leading-tight">
+                                <p
+                                  className="text-xs font-extrabold"
+                                  style={{
+                                    color:
+                                      adherence.adherenceRate !== null
+                                        ? isDark
+                                          ? '#BCDF45'
+                                          : '#526800'
+                                        : isDark
+                                          ? '#71717A'
+                                          : '#A1A1AA',
+                                  }}
                                 >
-                                  {renderStatusGlyph(status, 'sm', 'currentColor')}
-                                </span>
-                              </button>
+                                  {adherence.adherenceRate !== null
+                                    ? `${adherence.adherenceRate}%`
+                                    : '—'}
+                                </p>
+                                <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
+                                  {adherence.dueDays > 0
+                                    ? `${adherence.completedDays}/${adherence.dueDays} ${t('يوم', 'd')}`
+                                    : t('غير مسجّل', 'Not logged')}
+                                </p>
+                              </div>
                             </td>
-                          );
-                        })}
 
-                        {/* Completion Rate Column */}
-                        <td
-                          className={`px-3 py-3 text-center whitespace-nowrap ${cellSideBorder} border-[var(--border-hairline)] tabular-nums ${rowBottomBorder}`}
-                        >
-                          <div className="leading-tight">
-                            <p
-                              className="text-xs font-extrabold"
-                              style={{
-                                color:
-                                  adherence.adherenceRate !== null
-                                    ? isDark
-                                      ? '#BCDF45'
-                                      : '#526800'
-                                    : isDark
-                                      ? '#71717A'
-                                      : '#A1A1AA',
-                              }}
+                            {/* Habit Status Column */}
+                            <td
+                              className={`h-[68px] sm:h-[72px] px-3 text-center align-middle whitespace-nowrap ${cellSideBorder} border-[var(--border-hairline)] ${rowBottomBorder}`}
                             >
-                              {adherence.adherenceRate !== null
-                                ? `${adherence.adherenceRate}%`
-                                : '—'}
-                            </p>
-                            <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
-                              {adherence.dueDays > 0
-                                ? `${adherence.completedDays}/${adherence.dueDays} ${t('يوم', 'd')}`
-                                : t('غير مسجّل', 'Not logged')}
-                            </p>
-                          </div>
-                        </td>
+                              <span
+                                className="inline-block rounded-full px-2.5 py-1 text-[11px] font-bold"
+                                style={getLiquidGlassPillStyle(
+                                  statusSummary.bg,
+                                  statusSummary.color,
+                                  statusSummary.color,
+                                  isDark,
+                                  true
+                                )}
+                              >
+                                {statusSummary.label}
+                              </span>
+                            </td>
 
-                        {/* Habit Status Column */}
-                        <td
-                          className={`px-3 py-3 text-center whitespace-nowrap ${cellSideBorder} border-[var(--border-hairline)] ${rowBottomBorder}`}
-                        >
-                          <span
-                            className="inline-block rounded-full px-2.5 py-1 text-[11px] font-bold"
-                            style={getLiquidGlassPillStyle(
-                              statusSummary.bg,
-                              statusSummary.color,
-                              statusSummary.color,
-                              isDark,
-                              true
-                            )}
-                          >
-                            {statusSummary.label}
-                          </span>
-                        </td>
-
-                        {/* Streak Duration Column */}
-                        <td
-                          className={`px-3 py-3 text-center whitespace-nowrap tabular-nums ${rowBottomBorder}`}
-                        >
-                          <span className="inline-flex items-center justify-center gap-1 font-bold text-[var(--text-primary)]">
-                            <Flame className="h-3.5 w-3.5 text-[#F86C0D] shrink-0" />
-                            <span>
-                              {streak.currentStreak} {t('يوم', 'd')}
-                            </span>
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                            {/* Streak Duration Column */}
+                            <td
+                              className={`h-[68px] sm:h-[72px] px-3 text-center align-middle whitespace-nowrap tabular-nums ${rowBottomBorder}`}
+                            >
+                              <span className="inline-flex items-center justify-center gap-1 font-bold text-[var(--text-primary)]">
+                                <Flame className="h-3.5 w-3.5 text-[#F86C0D] shrink-0" />
+                                <span>
+                                  {streak.currentStreak} {t('يوم', 'd')}
+                                </span>
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
       </section>

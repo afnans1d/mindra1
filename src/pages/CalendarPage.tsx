@@ -198,6 +198,15 @@ export const CalendarPage: React.FC = () => {
     setEditingDateKey(dateKey);
   };
 
+  const memoRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = memoRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(el.scrollHeight, 72)}px`;
+  }, [monthMeta.memo, monthGrid.storageKey]);
+
   // Monthly To-Do actions
   const updateMonthMeta = (patch: Partial<typeof monthMeta>) => {
     updateStore((prev) => {
@@ -923,13 +932,15 @@ export const CalendarPage: React.FC = () => {
 
         {/* Clean Bottom Monthly Memo Box */}
         <div
-          className={`px-5 sm:px-6 py-4 border-t ${cellBorderClass} ${
+          className={`px-4 sm:px-6 py-4 border-t ${cellBorderClass} ${
             isDark ? 'bg-white/[0.015]' : 'bg-[#FAFAFA]'
           }`}
         >
           <label
             htmlFor="calendar-monthly-memo"
-            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-extrabold tracking-[0.18em] uppercase mb-2 ${
+            className={`inline-flex items-center rounded-full px-3 py-0.5 font-extrabold mb-2 ${
+              isRtl ? 'text-[11px] tracking-normal' : 'text-[10px] tracking-[0.18em] uppercase'
+            } ${
               isDark
                 ? 'bg-white/[0.06] text-neutral-400'
                 : 'bg-white text-neutral-500 shadow-[0_1px_3px_rgba(0,0,0,0.04)]'
@@ -938,7 +949,9 @@ export const CalendarPage: React.FC = () => {
             {t('ملاحظة الشهر', 'Memo')}
           </label>
           <textarea
+            ref={memoRef}
             id="calendar-monthly-memo"
+            dir={isRtl ? 'rtl' : 'ltr'}
             value={monthMeta.memo}
             onChange={(e) => updateMonthMeta({ memo: e.target.value })}
             rows={2}
@@ -946,7 +959,7 @@ export const CalendarPage: React.FC = () => {
               'اكتب اقتباساً أو تذكيراً أو خلاصة جميلة لهذا الشهر...',
               'Write a monthly quote, reminder, or reflection...'
             )}
-            className="w-full min-w-0 bg-transparent text-xs sm:text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none outline-none focus:outline-none focus-visible:outline-none rounded-xl leading-relaxed"
+            className="block w-full min-w-0 min-h-[72px] px-2.5 py-2 bg-transparent text-start text-[15px] sm:text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none overflow-hidden outline-none focus:outline-none focus-visible:outline-none leading-[1.9]"
           />
         </div>
       </section>

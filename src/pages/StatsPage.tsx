@@ -359,11 +359,6 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
   const hasAnyData = activeHabitsCount > 0 || notes.length > 0 || dailyMetrics.length > 0;
   const topAttentionHabit = report.needsAttentionHabits[0] ?? null;
 
-  const moodScoreOutOf5 =
-    report.moodAverageRate !== null && report.moodCount > 0
-      ? Math.max(1, Math.min(5, Math.round(report.moodAverageRate / 20)))
-      : null;
-
   if (loading && !hasAnyData) {
     return <BrandLoader label={t('جارٍ تحميل الإحصائيات...', 'Loading stats...')} />;
   }
@@ -515,7 +510,7 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                     </p>
                     <p className="text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
                       {report.positiveLoggedDays > 0
-                        ? `${report.positiveLoggedDays} ${t('أيام', 'd')}`
+                        ? `${report.positiveLoggedDays}/${report.periodTotalDays} ${t('يوم', 'd')}`
                         : '—'}
                     </p>
                   </div>
@@ -540,7 +535,7 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                     </p>
                     <p className="text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
                       {report.negativeLoggedDays > 0
-                        ? `${report.negativeLoggedDays} ${t('أيام', 'd')}`
+                        ? `${report.negativeLoggedDays}/${report.periodTotalDays} ${t('يوم', 'd')}`
                         : '—'}
                     </p>
                   </div>
@@ -565,7 +560,7 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                     </p>
                     <p className="text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
                       {report.moodCount > 0
-                        ? `${report.moodCount} ${t('أيام', 'd')}`
+                        ? `${report.moodCount}/${report.periodTotalDays} ${t('يوم', 'd')}`
                         : '—'}
                     </p>
                   </div>
@@ -859,8 +854,8 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                       {t('المزاج', 'Mood')}
                     </p>
                     <p className="mt-0.5 text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
-                      {moodScoreOutOf5 !== null
-                        ? `${moodScoreOutOf5}/5 · ${report.moodCount}${t('ي', 'd')}`
+                      {report.moodCount > 0
+                        ? `${report.moodCount}/${report.periodTotalDays} ${t('يوم', 'd')}`
                         : '—'}
                     </p>
                   </div>
@@ -885,7 +880,7 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                     </p>
                     <p className="mt-0.5 text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
                       {report.energyCount > 0
-                        ? `${report.energyCount} ${t('أيام', 'd')}`
+                        ? `${report.energyCount}/${report.periodTotalDays} ${t('يوم', 'd')}`
                         : '—'}
                     </p>
                   </div>
@@ -910,7 +905,7 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                     </p>
                     <p className="mt-0.5 text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
                       {report.stressCount > 0
-                        ? `${report.stressCount} ${t('أيام', 'd')}`
+                        ? `${report.stressCount}/${report.periodTotalDays} ${t('يوم', 'd')}`
                         : '—'}
                     </p>
                   </div>

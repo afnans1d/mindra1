@@ -148,15 +148,15 @@ describe('habitSchedule & adherence', () => {
     const entries: HabitEntry[] = [
       { id: 'h1_2026-11-30', userId: 'u1', habitId: 'h1', dateKey: '2026-11-30', status: 'done' },
     ];
-    // Range 2026-11-28..2026-12-05 with today=2026-12-01: only Mon 11-30 was scheduled!
+    // Range 2026-11-28..2026-12-05 has 2 scheduled Mon/Wed days (11-30 and 12-02)
     const res = calculateHabitAdherence(habit, entries, '2026-11-28', '2026-12-05', '2026-12-01');
-    expect(res.dueDays).toBe(1);
+    expect(res.dueDays).toBe(2);
     expect(res.completedDays).toBe(1);
     expect(res.missedDays).toBe(0);
-    expect(res.adherenceRate).toBe(100);
+    expect(res.adherenceRate).toBe(50);
   });
 
-  it('deduplicates entries for the same habit and day and ignores unlogged days', () => {
+  it('deduplicates entries for the same habit and day and evaluates full-period scheduled days', () => {
     const habit = makeHabit({ createdAtKey: '2026-11-28' });
     const entries: HabitEntry[] = [
       { id: 'h1_2026-11-29', userId: 'u1', habitId: 'h1', dateKey: '2026-11-29', status: 'done' },
@@ -165,18 +165,18 @@ describe('habitSchedule & adherence', () => {
     const map = buildEntryMap(entries);
     expect(map.size).toBe(1);
 
-    // 2026-11-28 and 2026-11-30 have no logged entry so only 2026-11-29 is counted
+    // Full 3-day range (2026-11-28..2026-11-30) has 3 scheduled days; 1 done entry => 1/3 = 33%
     const res = calculateHabitAdherence(habit, entries, '2026-11-28', '2026-11-30', '2026-11-30');
-    expect(res.dueDays).toBe(1);
+    expect(res.dueDays).toBe(3);
     expect(res.completedDays).toBe(1);
-    expect(res.adherenceRate).toBe(100);
+    expect(res.adherenceRate).toBe(33);
 
     // Completely unlogged range yields null adherenceRate instead of 0%
     const emptyRes = calculateHabitAdherence(habit, [], '2026-11-28', '2026-11-30', '2026-11-30');
     expect(emptyRes.dueDays).toBe(0);
     expect(emptyRes.adherenceRate).toBeNull();
 
-    // Explicit missed entry IS counted in dueDays and lowers adherence
+    // Explicit missed entry is tracked alongside the full scheduled denominator
     const withMissed = calculateHabitAdherence(
       habit,
       [
@@ -187,10 +187,10 @@ describe('habitSchedule & adherence', () => {
       '2026-11-30',
       '2026-11-30'
     );
-    expect(withMissed.dueDays).toBe(2);
+    expect(withMissed.dueDays).toBe(3);
     expect(withMissed.completedDays).toBe(1);
     expect(withMissed.missedDays).toBe(1);
-    expect(withMissed.adherenceRate).toBe(50);
+    expect(withMissed.adherenceRate).toBe(33);
   });
 
   it('calculates current and best streak without breaking on unscheduled days or in-progress today', () => {
@@ -250,9 +250,24 @@ describe('habitSchedule & adherence', () => {
     expect(streakOnMiss.bestStreak).toBe(2);
   });
 
-  it('counts entries logged on Day 2, Day 3, etc. ahead of todayKey in adherence, streak, and stats without penalizing unlogged future days', async () => {
+  it('evaluates adherence against full 31-day month so 1 done day equals 3% (never 100%)', async () => {
     const { computeStatsReport } = await import('../../services/statsService');
     const habit = makeHabit({ createdAtKey: '2026-12-01' });
+
+    const singleEntry: HabitEntry[] = [
+      { id: 'h1_2026-12-01', userId: 'u1', habitId: 'h1', dateKey: '2026-12-01', status: 'done' },
+    ];
+    const singleAdherence = calculateHabitAdherence(
+      habit,
+      singleEntry,
+      '2026-12-01',
+      '2026-12-31',
+      '2026-12-01'
+    );
+    expect(singleAdherence.dueDays).toBe(31);
+    expect(singleAdherence.completedDays).toBe(1);
+    expect(singleAdherence.adherenceRate).toBe(3);
+
     const entries: HabitEntry[] = [
       { id: 'h1_2026-12-01', userId: 'u1', habitId: 'h1', dateKey: '2026-12-01', status: 'done' },
       { id: 'h1_2026-12-02', userId: 'u1', habitId: 'h1', dateKey: '2026-12-02', status: 'done' },
@@ -260,9 +275,9 @@ describe('habitSchedule & adherence', () => {
     ];
 
     const adherence = calculateHabitAdherence(habit, entries, '2026-12-01', '2026-12-31', '2026-12-01');
-    expect(adherence.dueDays).toBe(3);
+    expect(adherence.dueDays).toBe(31);
     expect(adherence.completedDays).toBe(3);
-    expect(adherence.adherenceRate).toBe(100);
+    expect(adherence.adherenceRate).toBe(10);
 
     const streak = calculateHabitStreak(habit, entries, '2026-12-01');
     expect(streak.currentStreak).toBe(3);
@@ -278,9 +293,12 @@ describe('habitSchedule & adherence', () => {
       weekStartsOn: 6,
       todayKey: '2026-12-01',
     });
-    expect(report.overallAdherence).toBe(100);
+    expect(report.overallAdherence).toBe(10);
+    expect(report.positiveAdherence).toBe(10);
+    expect(report.habitBreakdown[0].dueDays).toBe(31);
     expect(report.habitBreakdown[0].completedDays).toBe(3);
     expect(report.habitBreakdown[0].currentStreak).toBe(3);
+    expect(report.bestHabit?.adherenceRate).toBe(10);
   });
 });
 
@@ -415,18 +433,20 @@ describe('statsService 4-state, energy/stress, and year period', () => {
     });
 
     expect(report.period).toBe('year');
+    expect(report.periodTotalDays).toBe(365);
     expect(report.moodCount).toBe(2);
     expect(report.energyCount).toBe(2);
     expect(report.stressCount).toBe(2);
-    expect(report.moodAverageRate).toBe(88);
-    expect(report.energyAverageRate).toBe(65);
-    expect(report.stressAverageRate).toBe(55);
-    // Only the 2 logged days (Nov 29 done=100%, Nov 30 half=50%) count -> 75% avg, not diluted by ~300 unlogged days
-    expect(report.totalDue).toBe(2);
+    // Full year period (365 days in 2026): mood 175/365=0%, energy 130/365=0%, stress 110/365=0%
+    expect(report.moodAverageRate).toBe(0);
+    expect(report.energyAverageRate).toBe(0);
+    expect(report.stressAverageRate).toBe(0);
+    // Full year period (365 scheduled days in 2026): 1.5 completed / 365 due = 0%
+    expect(report.totalDue).toBe(365);
     expect(report.positiveLoggedDays).toBe(2);
     expect(report.negativeLoggedDays).toBe(0);
-    expect(report.overallAdherence).toBe(75);
-    expect(report.positiveAdherence).toBe(75);
+    expect(report.overallAdherence).toBe(0);
+    expect(report.positiveAdherence).toBe(0);
     expect(report.negativeAdherence).toBeNull();
     const loggedOverview = report.overviewTrend.filter(
       (p) => p.positive !== null || p.negative !== null || p.mood !== null
@@ -456,6 +476,33 @@ describe('statsService 4-state, energy/stress, and year period', () => {
         (p) => p.mood !== null || p.energy !== null || p.stress !== null
       )
     ).toHaveLength(2);
+
+    // Monthly wellness check: 1 logged day in December (31 days) must NOT show 100% / 55%
+    const monthlyReport = computeStatsReport({
+      period: 'month',
+      habits: [habit],
+      entries: [],
+      notes: [],
+      dailyMetrics: [
+        {
+          id: '2026-12-01',
+          userId: 'u1',
+          dateKey: '2026-12-01',
+          mood: 'optimistic', // 100 -> 100/31 = 3%
+          energyLevel: 'high', // 100 -> 100/31 = 3%
+          stressLevel: 'medium', // 55 -> 55/31 = 2%
+          gratitudeItems: [],
+          moments: [],
+        },
+      ],
+      monthlyGoals: [],
+      weekStartsOn: 6,
+      todayKey: '2026-12-01',
+    });
+    expect(monthlyReport.periodTotalDays).toBe(31);
+    expect(monthlyReport.moodAverageRate).toBe(3);
+    expect(monthlyReport.energyAverageRate).toBe(3);
+    expect(monthlyReport.stressAverageRate).toBe(2);
   });
 });
 

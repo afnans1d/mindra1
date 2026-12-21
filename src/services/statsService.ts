@@ -3,6 +3,7 @@ import {
   formatArabicShortDate,
   getMonthDateKeys,
   getWeekDateKeys,
+  parseDateKey,
   shiftMonthKey,
   toLocalDateKey,
 } from '../lib/dateUtils';
@@ -62,6 +63,7 @@ export interface ComputedStatsReport {
   period: StatsPeriod;
   startDateKey: string;
   endDateKey: string;
+  periodTotalDays: number;
   overallAdherence: number | null;
   previousPeriodAdherence: number | null;
   adherenceDelta: number | null;
@@ -226,6 +228,12 @@ export function computeStatsReport(params: {
     params.period,
     todayKey,
     params.weekStartsOn
+  );
+  const periodTotalDays = Math.max(
+    1,
+    Math.round(
+      (parseDateKey(endDateKey).getTime() - parseDateKey(startDateKey).getTime()) / 86_400_000
+    ) + 1
   );
 
   const currentAgg = aggregateAdherence(
@@ -471,6 +479,7 @@ export function computeStatsReport(params: {
     period: params.period,
     startDateKey,
     endDateKey,
+    periodTotalDays,
     overallAdherence: currentAgg.rate,
     previousPeriodAdherence: prevAgg.rate,
     adherenceDelta,
@@ -491,9 +500,9 @@ export function computeStatsReport(params: {
     moodCount,
     energyCount,
     stressCount,
-    moodAverageRate: moodCount > 0 ? Math.round(moodSum / moodCount) : null,
-    energyAverageRate: energyCount > 0 ? Math.round(energySum / energyCount) : null,
-    stressAverageRate: stressCount > 0 ? Math.round(stressSum / stressCount) : null,
+    moodAverageRate: moodCount > 0 ? Math.round(moodSum / periodTotalDays) : null,
+    energyAverageRate: energyCount > 0 ? Math.round(energySum / periodTotalDays) : null,
+    stressAverageRate: stressCount > 0 ? Math.round(stressSum / periodTotalDays) : null,
     dominantMoodLabel,
     moodBreakdown,
   };
