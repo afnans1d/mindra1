@@ -2,11 +2,11 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Flame } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useLocale } from '../../contexts/LocaleContext';
+import { formatArabicShortDate, toLocalDateKey } from '../../lib/dateUtils';
 import { PASTEL_PALETTE } from '../../lib/pastelPalette';
 import type {
   HabitStatItem,
   OverviewTrendPoint,
-  WellnessTrendPoint,
 } from '../../services/statsService';
 
 /**
@@ -70,8 +70,17 @@ export const HabitsColorBarChart: React.FC<{
   items: HabitStatItem[];
   isDark?: boolean;
 }> = ({ items }) => {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const [activeId, setActiveId] = useState<string | null>(null);
+
+  const getStartLabel = (habit: HabitStatItem['habit']): string | null => {
+    const key =
+      habit.createdAtKey ||
+      (habit.createdAt && !Number.isNaN(new Date(habit.createdAt).getTime())
+        ? toLocalDateKey(new Date(habit.createdAt))
+        : '');
+    return key ? formatArabicShortDate(key, locale) : null;
+  };
 
   const loggedItems = useMemo(
     () => items.filter((it) => it.adherenceRate !== null && it.dueDays > 0),
@@ -148,6 +157,17 @@ export const HabitsColorBarChart: React.FC<{
                     <Flame className="h-3 w-3" />
                     <span>{activeItem.currentStreak}</span>
                   </span>
+                  {(() => {
+                    const startLabel = getStartLabel(activeItem.habit);
+                    return startLabel ? (
+                      <>
+                        <span aria-hidden="true" className="opacity-45">
+                          ·
+                        </span>
+                        <span>{t(`بدأت ${startLabel}`, `Started ${startLabel}`)}</span>
+                      </>
+                    ) : null;
+                  })()}
                   {remainingPct !== null && remainingPct > 0 && (
                     <>
                       <span aria-hidden="true" className="opacity-45">
@@ -219,11 +239,15 @@ export const HabitsColorBarChart: React.FC<{
                     setActiveId((prev) => (prev === item.habit.id ? null : item.habit.id))
                   }
                   aria-pressed={selected}
-                  title={
-                    hasLog
-                      ? `${item.habit.title}: ${clamped}% (${item.completedDays}/${item.dueDays})`
-                      : `${item.habit.title}: ${t('غير مسجّل', 'Not logged')}`
-                  }
+                  title={(() => {
+                    const startLabel = getStartLabel(item.habit);
+                    const startSuffix = startLabel
+                      ? ` · ${t(`بدأت ${startLabel}`, `Started ${startLabel}`)}`
+                      : '';
+                    return hasLog
+                      ? `${item.habit.title}: ${clamped}% (${item.completedDays}/${item.dueDays})${startSuffix}`
+                      : `${item.habit.title}: ${t('غير مسجّل', 'Not logged')}${startSuffix}`;
+                  })()}
                   className="group flex flex-col items-center justify-end focus:outline-none"
                 >
                   <span
@@ -312,8 +336,8 @@ interface MultiLinePoint<K extends string> {
 }
 
 /**
- * Shared full-width Apple Health Multi-Line / Area Chart engine used by both
- * Overview ("ملخص الأداء") and Wellness ("المزاج والطاقة والتوتر"):
+ * Shared full-width Apple Health Multi-Line / Area Chart engine used by
+ * Overview ("ملخص الأداء"):
  * - Plots STRICTLY explicitly logged days (unlogged blank days are never included)
  * - Smooth monotone cubic Hermite splines (zero overshoot above 100% or below 0%)
  * - Interactive 3-column KPI selector, vertical مرتفع / متوسط / منخفض guide labels,
@@ -858,31 +882,25 @@ function AppleMultiLineChart<K extends string>({
   );
 }
 
-type OverviewKey = 'positive' | 'negative' | 'mood';
+type OverviewKey = 'positive' | 'negative';
 
 /**
  * Full-width Apple Health Multi-Line Chart for Overview ("ملخص الأداء"):
- * - Same exact design & interaction language as WellnessMultiLineChart
- * - Fresh Spring Palette: Positive (#BCDF45), Negative (#FA757A), Mood (#FFF653 / stroke #DFCE00)
- * - Plots strictly explicitly logged days (unlogged days are excluded)
+ * - Fresh Spring Palette: Positive (#BCDF45), Negative (#FA757A)
  */
 export const OverviewMultiLineChart: React.FC<{
   points: OverviewTrendPoint[];
   positiveAvg: number | null;
   negativeAvg: number | null;
-  moodAvg: number | null;
   positiveCount: number;
   negativeCount: number;
-  moodCount: number;
   isDark: boolean;
 }> = ({
   points,
   positiveAvg,
   negativeAvg,
-  moodAvg,
   positiveCount,
   negativeCount,
-  moodCount,
   isDark,
 }) => {
   const { t } = useLocale();
@@ -933,30 +951,8 @@ export const OverviewMultiLineChart: React.FC<{
           return t('نسبة منخفضة', 'Low rate');
         },
       },
-      {
-        key: 'mood',
-        label: t('المزاج', 'Mood'),
-        fillHex: '#FFF653',
-        strokeHex: isDark ? '#FFF653' : '#DFCE00',
-        avg: moodAvg,
-        count: moodCount,
-        shortChip: (val) => {
-          if (val === null) return '—';
-          if (val >= 80) return t('مرتفع', 'High');
-          if (val >= 55) return t('جيد', 'Good');
-          if (val >= 35) return t('متوسط', 'Fair');
-          return t('منخفض', 'Low');
-        },
-        detailLevel: (val) => {
-          if (val === null) return t('غير مسجّل', 'Not logged');
-          if (val >= 85) return t('مشرق ومرتفع', 'Bright & high');
-          if (val >= 65) return t('جيد ومستقر', 'Good & steady');
-          if (val >= 45) return t('متوسط', 'Fair');
-          return t('منخفض ومتعب', 'Low');
-        },
-      },
     ],
-    [isDark, moodAvg, moodCount, negativeAvg, negativeCount, positiveAvg, positiveCount, t]
+    [isDark, negativeAvg, negativeCount, positiveAvg, positiveCount, t]
   );
 
   const normalizedPoints = useMemo<Array<MultiLinePoint<OverviewKey>>>(
@@ -967,7 +963,6 @@ export const OverviewMultiLineChart: React.FC<{
         values: {
           positive: p.positive,
           negative: p.negative,
-          mood: p.mood,
         },
       })),
     [points]
@@ -987,117 +982,3 @@ export const OverviewMultiLineChart: React.FC<{
   );
 };
 
-type WellnessKey = 'mood' | 'energy' | 'stress';
-
-/**
- * Full-width edge-to-edge Apple Health Multi-Line Chart for Mood, Energy & Stress:
- * - Fresh Spring Palette: Mood (#FFF653 / stroke #DFCE00), Energy (#BCDF45), Stress (#F86C0D)
- * - Plots strictly explicitly logged days (unlogged days are excluded)
- */
-export const WellnessMultiLineChart: React.FC<{
-  points: WellnessTrendPoint[];
-  moodAvg: number | null;
-  energyAvg: number | null;
-  stressAvg: number | null;
-  moodCount: number;
-  energyCount: number;
-  stressCount: number;
-  isDark: boolean;
-}> = ({ points, moodAvg, energyAvg, stressAvg, moodCount, energyCount, stressCount, isDark }) => {
-  const { t } = useLocale();
-
-  const series = useMemo<Array<MultiLineSeriesDef<WellnessKey>>>(
-    () => [
-      {
-        key: 'mood',
-        label: t('المزاج', 'Mood'),
-        fillHex: '#FFF653',
-        strokeHex: isDark ? '#FFF653' : '#DFCE00',
-        avg: moodAvg,
-        count: moodCount,
-        shortChip: (val) => {
-          if (val === null) return '—';
-          if (val >= 80) return t('مرتفع', 'High');
-          if (val >= 55) return t('جيد', 'Good');
-          if (val >= 35) return t('متوسط', 'Fair');
-          return t('منخفض', 'Low');
-        },
-        detailLevel: (val) => {
-          if (val === null) return t('غير مسجّل', 'Not logged');
-          if (val >= 85) return t('مشرق ومرتفع', 'Bright & high');
-          if (val >= 65) return t('جيد ومستقر', 'Good & steady');
-          if (val >= 45) return t('متوسط', 'Fair');
-          return t('منخفض ومتعب', 'Low');
-        },
-      },
-      {
-        key: 'energy',
-        label: t('الطاقة', 'Energy'),
-        fillHex: '#BCDF45',
-        strokeHex: isDark ? '#BCDF45' : '#9CC220',
-        avg: energyAvg,
-        count: energyCount,
-        shortChip: (val) => {
-          if (val === null) return '—';
-          if (val >= 75) return t('عالية', 'High');
-          if (val >= 45) return t('متوسطة', 'Medium');
-          return t('منخفضة', 'Low');
-        },
-        detailLevel: (val) => {
-          if (val === null) return t('غير مسجّل', 'Not logged');
-          if (val >= 75) return t('طاقة عالية', 'High energy');
-          if (val >= 45) return t('طاقة متوسطة', 'Moderate');
-          return t('طاقة منخفضة', 'Low energy');
-        },
-      },
-      {
-        key: 'stress',
-        label: t('التوتر', 'Stress'),
-        fillHex: '#F86C0D',
-        strokeHex: '#F86C0D',
-        avg: stressAvg,
-        count: stressCount,
-        shortChip: (val) => {
-          if (val === null) return '—';
-          if (val >= 70) return t('مرتفع', 'High');
-          if (val >= 40) return t('متوسط', 'Moderate');
-          return t('هادئ', 'Calm');
-        },
-        detailLevel: (val) => {
-          if (val === null) return t('غير مسجّل', 'Not logged');
-          if (val >= 70) return t('توتر مرتفع', 'High stress');
-          if (val >= 40) return t('توتر متوسط', 'Moderate');
-          return t('منخفض وهادئ', 'Low & calm');
-        },
-      },
-    ],
-    [energyAvg, energyCount, isDark, moodAvg, moodCount, stressAvg, stressCount, t]
-  );
-
-  const normalizedPoints = useMemo<Array<MultiLinePoint<WellnessKey>>>(
-    () =>
-      points.map((p) => ({
-        dateKey: p.dateKey,
-        label: p.label,
-        values: {
-          mood: p.mood,
-          energy: p.energy,
-          stress: p.stress,
-        },
-      })),
-    [points]
-  );
-
-  return (
-    <AppleMultiLineChart
-      series={series}
-      points={normalizedPoints}
-      ariaLabel={t('مخطط المزاج والطاقة والتوتر', 'Mood, energy and stress chart')}
-      guideNote={t(
-        'تُحسب متوسطات المزاج والطاقة والتوتر على كامل أيام الفترة المختارة (الشهر أو السنة)؛ ارتفاع المزاج والطاقة أفضل، وانخفاض التوتر يعني هدوءًا أكبر.',
-        'Mood, energy, and stress averages are calculated across the full selected period (month or year); higher mood & energy are better, lower stress is calmer.'
-      )}
-      isDark={isDark}
-    />
-  );
-};

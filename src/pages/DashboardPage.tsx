@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import {
-  Activity,
   Archive,
   ArrowDown,
   ArrowUp,
@@ -14,18 +13,12 @@ import {
   Eye,
   EyeOff,
   Flame,
-  Frown,
   ImagePlus,
-  Meh,
   Minus,
   MoreHorizontal,
   Move,
   Plus,
   RotateCcw,
-  SignalHigh,
-  SignalLow,
-  SignalMedium,
-  Smile,
   Trash2,
   Upload,
   X,
@@ -77,13 +70,7 @@ import {
 import { PASTEL_PALETTE } from '../lib/pastelPalette';
 import { readUserStore, removeUserStoreKey, writeUserStore } from '../lib/sync/offlineStore';
 import type { Habit, HabitEntryStatus, HabitFormValues, HabitType } from '../types/habit';
-import type {
-  EnergyLevel,
-  GratitudeItem,
-  MomentItem,
-  MoodType,
-  StressLevel,
-} from '../types/journal';
+import type { GratitudeItem, MomentItem } from '../types/journal';
 import type { LocaleCode } from '../types/user';
 
 interface DashboardPageProps {
@@ -103,178 +90,6 @@ interface HabitMenuState {
   top: number;
   left: number;
 }
-
-const MOOD_CIRCLES: Array<{
-  value: Exclude<MoodType, ''>;
-  label: string;
-  labelEn: string;
-  lightHex: string;
-  swatchHex: string;
-  contrastIconHex: string;
-  textLightHex: string;
-  textDarkHex: string;
-  bgVar: string;
-  fgVar: string;
-  icon: 'smile' | 'meh' | 'frown';
-}> = [
-  {
-    value: 'optimistic',
-    label: 'مشرقة',
-    labelEn: 'Bright',
-    lightHex: '#FFFCCB',
-    swatchHex: '#FFF653',
-    contrastIconHex: '#4A4300',
-    textLightHex: '#7A7100',
-    textDarkHex: '#FFF653',
-    bgVar: 'var(--pastel-honey-bg)',
-    fgVar: 'var(--pastel-honey-fg)',
-    icon: 'smile',
-  },
-  {
-    value: 'grateful',
-    label: 'جيدة',
-    labelEn: 'Good',
-    lightHex: '#EEFF7C',
-    swatchHex: '#BCDF45',
-    contrastIconHex: '#2B3B04',
-    textLightHex: '#526800',
-    textDarkHex: '#BCDF45',
-    bgVar: 'var(--pastel-sage-bg)',
-    fgVar: 'var(--pastel-sage-fg)',
-    icon: 'smile',
-  },
-  {
-    value: 'calm',
-    label: 'هادئة',
-    labelEn: 'Calm',
-    lightHex: '#B4E3E9',
-    swatchHex: '#76DDFF',
-    contrastIconHex: '#063B52',
-    textLightHex: '#0A6F91',
-    textDarkHex: '#76DDFF',
-    bgVar: 'var(--pastel-mistyBlue-bg)',
-    fgVar: 'var(--pastel-mistyBlue-fg)',
-    icon: 'meh',
-  },
-  {
-    value: 'tired',
-    label: 'متعبة',
-    labelEn: 'Tired',
-    lightHex: '#FFE7DF',
-    swatchHex: '#FFB4A0',
-    contrastIconHex: '#5B2214',
-    textLightHex: '#B24B30',
-    textDarkHex: '#FFB4A0',
-    bgVar: 'var(--pastel-peach-bg)',
-    fgVar: 'var(--pastel-peach-fg)',
-    icon: 'frown',
-  },
-  {
-    value: 'fluctuating',
-    label: 'مرهقة',
-    labelEn: 'Drained',
-    lightHex: '#FFDAE1',
-    swatchHex: '#FA757A',
-    contrastIconHex: '#FFFFFF',
-    textLightHex: '#C73940',
-    textDarkHex: '#FA757A',
-    bgVar: 'var(--pastel-coral-bg)',
-    fgVar: 'var(--pastel-coral-fg)',
-    icon: 'frown',
-  },
-];
-
-const ENERGY_META: Array<{
-  value: Exclude<EnergyLevel, ''>;
-  label: string;
-  labelEn: string;
-  lightHex: string;
-  swatchHex: string;
-  contrastIconHex: string;
-  textLight: string;
-  textDark: string;
-  softBg: string;
-}> = [
-  {
-    value: 'high',
-    label: 'عالية',
-    labelEn: 'High',
-    lightHex: '#EEFF7C',
-    swatchHex: '#BCDF45',
-    contrastIconHex: '#2B3B04',
-    textLight: '#526800',
-    textDark: '#BCDF45',
-    softBg: 'var(--pastel-sage-bg)',
-  },
-  {
-    value: 'medium',
-    label: 'متوسطة',
-    labelEn: 'Medium',
-    lightHex: '#FFE0CC',
-    swatchHex: '#F86C0D',
-    contrastIconHex: '#FFFFFF',
-    textLight: '#C25000',
-    textDark: '#FFB4A0',
-    softBg: 'var(--pastel-amber-bg)',
-  },
-  {
-    value: 'low',
-    label: 'منخفضة',
-    labelEn: 'Low',
-    lightHex: '#FFDAE1',
-    swatchHex: '#FA757A',
-    contrastIconHex: '#FFFFFF',
-    textLight: '#C73940',
-    textDark: '#FA757A',
-    softBg: 'var(--pastel-coral-bg)',
-  },
-];
-
-const STRESS_META: Array<{
-  value: Exclude<StressLevel, ''>;
-  label: string;
-  labelEn: string;
-  lightHex: string;
-  swatchHex: string;
-  contrastIconHex: string;
-  textLight: string;
-  textDark: string;
-  softBg: string;
-}> = [
-  {
-    value: 'high',
-    label: 'مرتفع',
-    labelEn: 'High',
-    lightHex: '#FFDAE1',
-    swatchHex: '#FA757A',
-    contrastIconHex: '#FFFFFF',
-    textLight: '#C73940',
-    textDark: '#FA757A',
-    softBg: 'var(--pastel-coral-bg)',
-  },
-  {
-    value: 'medium',
-    label: 'متوسط',
-    labelEn: 'Medium',
-    lightHex: '#FFE0CC',
-    swatchHex: '#F86C0D',
-    contrastIconHex: '#FFFFFF',
-    textLight: '#C25000',
-    textDark: '#FFB4A0',
-    softBg: 'var(--pastel-amber-bg)',
-  },
-  {
-    value: 'low',
-    label: 'منخفض',
-    labelEn: 'Low',
-    lightHex: '#B4E3E9',
-    swatchHex: '#76DDFF',
-    contrastIconHex: '#063B52',
-    textLight: '#0A6F91',
-    textDark: '#76DDFF',
-    softBg: 'var(--pastel-mistyBlue-bg)',
-  },
-];
 
 function formatBulletArabicDate(dateKey: string, locale: LocaleCode = 'ar'): string {
   const date = parseDateKey(dateKey);
@@ -393,9 +208,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
   const positiveScrollRef = useRef<HTMLDivElement | null>(null);
   const negativeScrollRef = useRef<HTMLDivElement | null>(null);
   const [compactHabitCol, setCompactHabitCol] = useState(false);
-
-  // Compact iOS segmented control state for Mood / Energy / Stress on smaller viewports
-  const [activeWellbeingTab, setActiveWellbeingTab] = useState<'mood' | 'energy' | 'stress'>('mood');
 
   // Habit table inline day status picker & row menu state
   const [selectedCell, setSelectedCell] = useState<SelectedCellState | null>(null);
@@ -719,20 +531,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
   }, []);
 
   const persistReflection = async (patch: {
-    mood?: MoodType;
-    energyLevel?: EnergyLevel;
-    stressLevel?: StressLevel;
     gratitudeItems?: GratitudeItem[];
     moments?: MomentItem[];
   }) => {
     setReflectionSaveState('saving');
     try {
       await saveDailyReflection(selectedJournalDateKey, {
-        mood: patch.mood !== undefined ? patch.mood : metricForDate.mood,
-        energyLevel:
-          patch.energyLevel !== undefined ? patch.energyLevel : metricForDate.energyLevel,
-        stressLevel:
-          patch.stressLevel !== undefined ? patch.stressLevel : metricForDate.stressLevel,
+        mood: metricForDate.mood,
+        energyLevel: metricForDate.energyLevel,
+        stressLevel: metricForDate.stressLevel,
         gratitudeItems: patch.gratitudeItems ?? metricForDate.gratitudeItems,
         moments: patch.moments ?? metricForDate.moments,
       });
@@ -873,10 +680,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
 
   const monthStartKey = monthDates[0];
   const monthEndKey = monthDates[monthDates.length - 1];
-
-  const activeMoodObj = MOOD_CIRCLES.find((m) => m.value === metricForDate.mood) ?? null;
-  const activeEnergyObj = ENERGY_META.find((e) => e.value === metricForDate.energyLevel) ?? null;
-  const activeStressObj = STRESS_META.find((s) => s.value === metricForDate.stressLevel) ?? null;
 
   const displayBannerX = isRepositioningBanner
     ? bannerDraft.x
@@ -1024,7 +827,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                   } ${
                     compactHabitCol
                       ? 'w-[54px]'
-                      : 'w-[144px] sm:w-[215px]'
+                      : 'w-[152px] sm:w-[225px]'
                   }`}
                 >
                   <div
@@ -1038,11 +841,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                   {habitRowsMeta.map(({ habit, palette }, idx) => {
                     const menuOpen = habitMenu?.habit.id === habit.id;
                     const isLastRow = idx === habitRowsMeta.length - 1;
+                    const startKey =
+                      habit.createdAtKey ||
+                      (habit.createdAt && !Number.isNaN(new Date(habit.createdAt).getTime())
+                        ? toLocalDateKey(new Date(habit.createdAt))
+                        : '');
+                    const startDateLabel = startKey
+                      ? formatArabicShortDate(startKey, locale)
+                      : '';
                     return (
                       <div
                         key={habit.id}
-                        title={`${habit.title} — ${formatHabitFrequencyLabel(habit, locale)}`}
-                        className={`h-[68px] sm:h-[72px] px-2 sm:px-3.5 flex items-center bg-[var(--bg-surface)] ${
+                        title={`${habit.title} — ${formatHabitFrequencyLabel(habit, locale)}${
+                          startDateLabel
+                            ? ` · ${t(`بدأت ${startDateLabel}`, `Started ${startDateLabel}`)}`
+                            : ''
+                        }`}
+                        className={`h-[78px] sm:h-[82px] px-2 sm:px-3.5 flex items-center bg-[var(--bg-surface)] ${
                           isLastRow ? '' : 'border-b border-[var(--border-hairline)]'
                         }`}
                       >
@@ -1094,6 +909,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                                 <p className="hidden sm:block mt-0.5 text-[11px] font-medium leading-snug text-[var(--text-muted)] truncate">
                                   {formatHabitFrequencyLabel(habit, locale)}
                                 </p>
+                                {startDateLabel && (
+                                  <p className="mt-0.5 text-[9.5px] sm:text-[10.5px] font-semibold leading-tight text-[var(--text-secondary)]/85 tabular-nums truncate">
+                                    {t(`بدأت ${startDateLabel}`, `Started ${startDateLabel}`)}
+                                  </p>
+                                )}
                               </div>
                             </div>
 
@@ -1161,7 +981,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                         );
 
                         return (
-                          <tr key={habit.id} className="h-[68px] sm:h-[72px]">
+                          <tr key={habit.id} className="h-[78px] sm:h-[82px]">
                             {/* Full 30/31 Day Circles */}
                             {monthDates.map((dk) => {
                               const scheduled = isHabitScheduledForMatrixCell(habit, dk);
@@ -1175,7 +995,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                                 return (
                                   <td
                                     key={dk}
-                                    className={`h-[68px] sm:h-[72px] px-1 sm:px-1.5 text-center align-middle ${dayCellBorder}`}
+                                    className={`h-[78px] sm:h-[82px] px-1 sm:px-1.5 text-center align-middle ${dayCellBorder}`}
                                   >
                                     <button
                                       type="button"
@@ -1227,7 +1047,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                               return (
                                 <td
                                   key={dk}
-                                  className={`h-[68px] sm:h-[72px] px-1 sm:px-1.5 text-center align-middle ${dayCellBorder}`}
+                                  className={`h-[78px] sm:h-[82px] px-1 sm:px-1.5 text-center align-middle ${dayCellBorder}`}
                                 >
                                   <button
                                     type="button"
@@ -1263,7 +1083,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
 
                             {/* Completion Rate Column */}
                             <td
-                              className={`h-[68px] sm:h-[72px] px-3 text-center align-middle whitespace-nowrap ${cellSideBorder} border-[var(--border-hairline)] tabular-nums ${rowBottomBorder}`}
+                              className={`h-[78px] sm:h-[82px] px-3 text-center align-middle whitespace-nowrap ${cellSideBorder} border-[var(--border-hairline)] tabular-nums ${rowBottomBorder}`}
                             >
                               <div className="leading-tight">
                                 <p
@@ -1293,7 +1113,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
 
                             {/* Habit Status Column */}
                             <td
-                              className={`h-[68px] sm:h-[72px] px-3 text-center align-middle whitespace-nowrap ${cellSideBorder} border-[var(--border-hairline)] ${rowBottomBorder}`}
+                              className={`h-[78px] sm:h-[82px] px-3 text-center align-middle whitespace-nowrap ${cellSideBorder} border-[var(--border-hairline)] ${rowBottomBorder}`}
                             >
                               <span
                                 className="inline-block rounded-full px-2.5 py-1 text-[11px] font-bold"
@@ -1968,472 +1788,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ journalJumpSignal 
                 aria-label={t('لحظة لا تُنسى', 'Memorable Moment')}
                 className="w-full min-w-0 rounded-full ios-input px-4 sm:px-5 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:outline-none"
               />
-            </div>
-          </div>
-
-          {/* Unified Smart Single-Space iOS Wellbeing Card (Mood · Energy · Stress) */}
-          <div
-            data-tour="daily-wellness"
-            className="lg:col-span-2 rounded-[1.75rem] bg-[#F9F9F9] dark:bg-[#262629] border border-black/[0.045] dark:border-white/[0.10] p-3.5 sm:px-5 sm:py-4 transition-colors"
-          >
-            {/* Refined Native Apple iOS Single-Line Segmented Control for iPhone, Fold & iPad Portrait */}
-            <div className="lg:hidden space-y-4">
-              <div
-                role="tablist"
-                aria-label={t('حالة اليوم', 'Daily check-in')}
-                className="relative grid grid-cols-3 items-center h-10 rounded-full p-[3px] bg-black/[0.045] dark:bg-white/[0.14]"
-              >
-                {(
-                  [
-                    {
-                      key: 'mood' as const,
-                      label: t('المزاج', 'Mood'),
-                      dotHex: activeMoodObj?.swatchHex,
-                    },
-                    {
-                      key: 'energy' as const,
-                      label: t('الطاقة', 'Energy'),
-                      dotHex: activeEnergyObj?.swatchHex,
-                    },
-                    {
-                      key: 'stress' as const,
-                      label: t('التوتر', 'Stress'),
-                      dotHex: activeStressObj?.swatchHex,
-                    },
-                  ] as const
-                ).map((tab, idx, arr) => {
-                  const isActive = activeWellbeingTab === tab.key;
-                  const nextTab = arr[idx + 1];
-                  const showDivider =
-                    Boolean(nextTab) &&
-                    !isActive &&
-                    activeWellbeingTab !== nextTab?.key;
-
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      onClick={() => setActiveWellbeingTab(tab.key)}
-                      className={`relative flex h-full w-full items-center justify-center rounded-full px-2 text-[13px] leading-none whitespace-nowrap transition-colors duration-150 ${
-                        isActive
-                          ? 'font-bold text-black'
-                          : 'font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {isActive && (
-                        <motion.span
-                          layoutId="mindra-wellbeing-segment-thumb"
-                          transition={{
-                            type: 'spring',
-                            stiffness: 480,
-                            damping: 36,
-                            mass: 0.78,
-                          }}
-                          aria-hidden="true"
-                          className="absolute inset-0 z-0 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.10),0_0.5px_1.5px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
-                        />
-                      )}
-                      <span className="relative z-10 inline-flex items-center justify-center gap-1.5">
-                        {tab.dotHex && (
-                          <span
-                            className="h-1.5 w-1.5 rounded-full shrink-0 transition-transform"
-                            style={{ backgroundColor: tab.dotHex }}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span>{tab.label}</span>
-                      </span>
-                      {showDivider && (
-                        <span
-                          aria-hidden="true"
-                          className={`pointer-events-none absolute z-10 top-1/2 -translate-y-1/2 h-3.5 w-px bg-[var(--border-strong)] opacity-55 ${
-                            isRtl ? 'left-0' : 'right-0'
-                          }`}
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <motion.div
-                key={activeWellbeingTab}
-                initial={{ opacity: 0.4, y: 3 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                className="min-h-[68px] flex items-center"
-              >
-                {activeWellbeingTab === 'mood' && (
-                  <div className="grid w-full grid-cols-5 gap-1">
-                    {MOOD_CIRCLES.map((card) => {
-                      const selected = metricForDate.mood === card.value;
-                      return (
-                        <button
-                          key={card.value}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() =>
-                            void persistReflection({ mood: selected ? '' : card.value })
-                          }
-                          className="flex min-w-0 flex-col items-center justify-center gap-1.5 py-0.5 group active:scale-95 transition-transform"
-                        >
-                          <span
-                            className={`flex h-10 w-10 items-center justify-center rounded-full transition-transform duration-150 ${
-                              selected ? 'scale-108' : 'group-hover:scale-105'
-                            }`}
-                            style={getLiquidGlassOrbStyle({
-                              lightHex: card.lightHex,
-                              swatchHex: card.swatchHex,
-                              selected,
-                              isDark,
-                              selectedIconHex: card.contrastIconHex,
-                              idleIconHex: card.textLightHex,
-                            })}
-                          >
-                            {card.icon === 'smile' ? (
-                              <Smile className="h-[18px] w-[18px]" />
-                            ) : card.icon === 'meh' ? (
-                              <Meh className="h-[18px] w-[18px]" />
-                            ) : (
-                              <Frown className="h-[18px] w-[18px]" />
-                            )}
-                          </span>
-                          <span
-                            className={`max-w-full truncate text-[10.5px] sm:text-[11px] leading-tight whitespace-nowrap ${
-                              selected
-                                ? 'font-extrabold'
-                                : 'font-medium text-[var(--text-secondary)]'
-                            }`}
-                            style={
-                              selected
-                                ? { color: isDark ? card.textDarkHex : card.textLightHex }
-                                : undefined
-                            }
-                          >
-                            {t(card.label, card.labelEn)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {activeWellbeingTab === 'energy' && (
-                  <div className="grid w-full grid-cols-3 gap-2">
-                    {ENERGY_META.map((opt) => {
-                      const selected = metricForDate.energyLevel === opt.value;
-                      const levelTextColor = isDark ? opt.textDark : opt.textLight;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() =>
-                            void persistReflection({ energyLevel: selected ? '' : opt.value })
-                          }
-                          className="flex min-w-0 flex-col items-center justify-center gap-1.5 py-0.5 group active:scale-95 transition-transform"
-                        >
-                          <span
-                            className={`flex h-10 w-10 items-center justify-center rounded-full transition-transform duration-150 ${
-                              selected ? 'scale-108' : 'group-hover:scale-105'
-                            }`}
-                            style={getLiquidGlassOrbStyle({
-                              lightHex: opt.lightHex,
-                              swatchHex: opt.swatchHex,
-                              selected,
-                              isDark,
-                              selectedIconHex: opt.contrastIconHex,
-                              idleIconHex: opt.textLight,
-                            })}
-                          >
-                            {opt.value === 'high' ? (
-                              <SignalHigh className="h-[18px] w-[18px]" />
-                            ) : opt.value === 'medium' ? (
-                              <SignalMedium className="h-[18px] w-[18px]" />
-                            ) : (
-                              <SignalLow className="h-[18px] w-[18px]" />
-                            )}
-                          </span>
-                          <span
-                            className={`max-w-full truncate text-[11px] leading-tight whitespace-nowrap ${
-                              selected
-                                ? 'font-extrabold'
-                                : 'font-medium text-[var(--text-secondary)]'
-                            }`}
-                            style={selected ? { color: levelTextColor } : undefined}
-                          >
-                            {t(opt.label, opt.labelEn)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {activeWellbeingTab === 'stress' && (
-                  <div className="grid w-full grid-cols-3 gap-2">
-                    {STRESS_META.map((opt) => {
-                      const selected = metricForDate.stressLevel === opt.value;
-                      const levelTextColor = isDark ? opt.textDark : opt.textLight;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() =>
-                            void persistReflection({ stressLevel: selected ? '' : opt.value })
-                          }
-                          className="flex min-w-0 flex-col items-center justify-center gap-1.5 py-0.5 group active:scale-95 transition-transform"
-                        >
-                          <span
-                            className={`flex h-10 w-10 items-center justify-center rounded-full transition-transform duration-150 ${
-                              selected ? 'scale-108' : 'group-hover:scale-105'
-                            }`}
-                            style={getLiquidGlassOrbStyle({
-                              lightHex: opt.lightHex,
-                              swatchHex: opt.swatchHex,
-                              selected,
-                              isDark,
-                              selectedIconHex: opt.contrastIconHex,
-                              idleIconHex: opt.textLight,
-                            })}
-                          >
-                            {opt.value === 'low' && selected ? (
-                              <Minus className="h-[18px] w-[18px]" />
-                            ) : (
-                              <Activity className="h-[18px] w-[18px]" />
-                            )}
-                          </span>
-                          <span
-                            className={`max-w-full truncate text-[11px] leading-tight whitespace-nowrap ${
-                              selected
-                                ? 'font-extrabold'
-                                : 'font-medium text-[var(--text-secondary)]'
-                            }`}
-                            style={selected ? { color: levelTextColor } : undefined}
-                          >
-                            {t(opt.label, opt.labelEn)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </motion.div>
-            </div>
-
-            {/* Unified Single-Row Horizontal iOS Bar for iPad Landscape & Mac */}
-            <div className="hidden lg:grid lg:grid-cols-[5fr_auto_3fr_auto_3fr] lg:items-center lg:gap-5">
-              {/* Mood */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2 px-1">
-                  <h3 className="text-xs font-extrabold text-[var(--text-secondary)]">
-                    {t('المزاج', 'Mood')}
-                  </h3>
-                  {activeMoodObj && (
-                    <span
-                      className="text-[11px] font-extrabold"
-                      style={{
-                        color: isDark ? activeMoodObj.textDarkHex : activeMoodObj.textLightHex,
-                      }}
-                    >
-                      {t(activeMoodObj.label, activeMoodObj.labelEn)}
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-5 gap-1">
-                  {MOOD_CIRCLES.map((card) => {
-                    const selected = metricForDate.mood === card.value;
-                    return (
-                      <button
-                        key={card.value}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() =>
-                          void persistReflection({ mood: selected ? '' : card.value })
-                        }
-                        className="flex flex-col items-center justify-center gap-1.5 group active:scale-95 transition-transform"
-                      >
-                        <span
-                          className={`flex h-9 w-9 items-center justify-center rounded-full transition-transform duration-150 ${
-                            selected ? 'scale-110' : 'group-hover:scale-105'
-                          }`}
-                          style={getLiquidGlassOrbStyle({
-                            lightHex: card.lightHex,
-                            swatchHex: card.swatchHex,
-                            selected,
-                            isDark,
-                            selectedIconHex: card.contrastIconHex,
-                            idleIconHex: card.textLightHex,
-                          })}
-                        >
-                          {card.icon === 'smile' ? (
-                            <Smile className="h-[18px] w-[18px]" />
-                          ) : card.icon === 'meh' ? (
-                            <Meh className="h-[18px] w-[18px]" />
-                          ) : (
-                            <Frown className="h-[18px] w-[18px]" />
-                          )}
-                        </span>
-                        <span
-                          className={`text-[11px] leading-tight whitespace-nowrap ${
-                            selected
-                              ? 'font-extrabold'
-                              : 'font-medium text-[var(--text-secondary)]'
-                          }`}
-                          style={
-                            selected
-                              ? { color: isDark ? card.textDarkHex : card.textLightHex }
-                              : undefined
-                          }
-                        >
-                          {t(card.label, card.labelEn)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <span className="h-14 w-px bg-[var(--border-hairline)]" aria-hidden="true" />
-
-              {/* Energy */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2 px-1">
-                  <h3 className="text-xs font-extrabold text-[var(--text-secondary)]">
-                    {t('الطاقة', 'Energy')}
-                  </h3>
-                  {activeEnergyObj && (
-                    <span
-                      className="text-[11px] font-extrabold"
-                      style={{
-                        color: isDark ? activeEnergyObj.textDark : activeEnergyObj.textLight,
-                      }}
-                    >
-                      {t(activeEnergyObj.label, activeEnergyObj.labelEn)}
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {ENERGY_META.map((opt) => {
-                    const selected = metricForDate.energyLevel === opt.value;
-                    const levelTextColor = isDark ? opt.textDark : opt.textLight;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() =>
-                          void persistReflection({ energyLevel: selected ? '' : opt.value })
-                        }
-                        className="flex flex-col items-center justify-center gap-1.5 group active:scale-95 transition-transform"
-                      >
-                        <span
-                          className={`flex h-9 w-9 items-center justify-center rounded-full transition-transform duration-150 ${
-                            selected ? 'scale-110' : 'group-hover:scale-105'
-                          }`}
-                          style={getLiquidGlassOrbStyle({
-                            lightHex: opt.lightHex,
-                            swatchHex: opt.swatchHex,
-                            selected,
-                            isDark,
-                            selectedIconHex: opt.contrastIconHex,
-                            idleIconHex: opt.textLight,
-                          })}
-                        >
-                          {opt.value === 'high' ? (
-                            <SignalHigh className="h-[18px] w-[18px]" />
-                          ) : opt.value === 'medium' ? (
-                            <SignalMedium className="h-[18px] w-[18px]" />
-                          ) : (
-                            <SignalLow className="h-[18px] w-[18px]" />
-                          )}
-                        </span>
-                        <span
-                          className={`text-[11px] leading-tight whitespace-nowrap ${
-                            selected
-                              ? 'font-extrabold'
-                              : 'font-medium text-[var(--text-secondary)]'
-                          }`}
-                          style={selected ? { color: levelTextColor } : undefined}
-                        >
-                          {t(opt.label, opt.labelEn)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <span className="h-14 w-px bg-[var(--border-hairline)]" aria-hidden="true" />
-
-              {/* Stress */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2 px-1">
-                  <h3 className="text-xs font-extrabold text-[var(--text-secondary)]">
-                    {t('التوتر', 'Stress')}
-                  </h3>
-                  {activeStressObj && (
-                    <span
-                      className="text-[11px] font-extrabold"
-                      style={{
-                        color: isDark ? activeStressObj.textDark : activeStressObj.textLight,
-                      }}
-                    >
-                      {t(activeStressObj.label, activeStressObj.labelEn)}
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {STRESS_META.map((opt) => {
-                    const selected = metricForDate.stressLevel === opt.value;
-                    const levelTextColor = isDark ? opt.textDark : opt.textLight;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() =>
-                          void persistReflection({ stressLevel: selected ? '' : opt.value })
-                        }
-                        className="flex flex-col items-center justify-center gap-1.5 group active:scale-95 transition-transform"
-                      >
-                        <span
-                          className={`flex h-9 w-9 items-center justify-center rounded-full transition-transform duration-150 ${
-                            selected ? 'scale-110' : 'group-hover:scale-105'
-                          }`}
-                          style={getLiquidGlassOrbStyle({
-                            lightHex: opt.lightHex,
-                            swatchHex: opt.swatchHex,
-                            selected,
-                            isDark,
-                            selectedIconHex: opt.contrastIconHex,
-                            idleIconHex: opt.textLight,
-                          })}
-                        >
-                          {opt.value === 'low' && selected ? (
-                            <Minus className="h-[18px] w-[18px]" />
-                          ) : (
-                            <Activity className="h-[18px] w-[18px]" />
-                          )}
-                        </span>
-                        <span
-                          className={`text-[11px] leading-tight whitespace-nowrap ${
-                            selected
-                              ? 'font-extrabold'
-                              : 'font-medium text-[var(--text-secondary)]'
-                          }`}
-                          style={selected ? { color: levelTextColor } : undefined}
-                        >
-                          {t(opt.label, opt.labelEn)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
             </div>
           </div>
         </div>

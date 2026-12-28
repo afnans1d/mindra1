@@ -15,7 +15,6 @@ import { CircularRing } from '../components/charts/CircularRing';
 import {
   HabitsColorBarChart,
   OverviewMultiLineChart,
-  WellnessMultiLineChart,
 } from '../components/charts/MultiSeriesCharts';
 import { BrandLoader } from '../components/common/BrandLoader';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
@@ -32,6 +31,7 @@ import { useJournal } from '../hooks/useJournal';
 import {
   formatArabicFullDate,
   formatArabicMonthYear,
+  formatArabicShortDate,
   monthKeyFromDateKey,
   toLocalDateKey,
   toLocalMonthKey,
@@ -40,7 +40,6 @@ import { PASTEL_PALETTE } from '../lib/pastelPalette';
 import {
   buildHabitsInsight,
   buildOverviewInsight,
-  buildWellnessInsight,
 } from '../lib/statsInsights';
 import { readUserStore, writeUserStore } from '../lib/sync/offlineStore';
 import { computeStatsReport } from '../services/statsService';
@@ -194,10 +193,9 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
   const [openInsights, setOpenInsights] = useState<{
     overview: boolean;
     habits: boolean;
-    wellness: boolean;
-  }>({ overview: false, habits: false, wellness: false });
+  }>({ overview: false, habits: false });
 
-  const toggleInsight = (key: 'overview' | 'habits' | 'wellness') => {
+  const toggleInsight = (key: 'overview' | 'habits') => {
     setOpenInsights((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
@@ -235,19 +233,6 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
       report.endDateKey,
       report.startDateKey,
     ]
-  );
-
-  const wellnessInsight = useMemo(
-    () =>
-      buildWellnessInsight({
-        report,
-        dailyMetrics,
-        period,
-        periodLabel: activePeriodLabel,
-        locale,
-        isDark,
-      }),
-    [activePeriodLabel, dailyMetrics, isDark, locale, period, report]
   );
 
   // Available years for the year filter
@@ -490,9 +475,9 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
             />
 
             {viewMode === 'rings' ? (
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
-                <div className="flex flex-col items-center justify-center text-center gap-2.5 rounded-[22px] bg-[#F7F7F7] dark:bg-white/[0.05] py-4 px-1.5 sm:px-3">
-                  <div className="w-[68px] sm:w-[86px] flex justify-center">
+              <div className="grid grid-cols-2 gap-3 sm:gap-4">
+                <div className="flex flex-col items-center justify-center text-center gap-2.5 rounded-[22px] bg-[#F7F7F7] dark:bg-white/[0.05] py-4 px-2 sm:px-3">
+                  <div className="w-[74px] sm:w-[86px] flex justify-center">
                     <CircularRing
                       value={report.positiveAdherence}
                       size={86}
@@ -505,7 +490,7 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                     />
                   </div>
                   <div className="space-y-0.5 min-w-0 w-full">
-                    <p className="text-[11px] sm:text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] leading-tight truncate">
+                    <p className="text-[12px] sm:text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] leading-tight truncate">
                       {t('العادات الإيجابية', 'Positive Habits')}
                     </p>
                     <p className="text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
@@ -516,8 +501,8 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                   </div>
                 </div>
 
-                <div className="flex flex-col items-center justify-center text-center gap-2.5 rounded-[22px] bg-[#F7F7F7] dark:bg-white/[0.05] py-4 px-1.5 sm:px-3">
-                  <div className="w-[68px] sm:w-[86px] flex justify-center">
+                <div className="flex flex-col items-center justify-center text-center gap-2.5 rounded-[22px] bg-[#F7F7F7] dark:bg-white/[0.05] py-4 px-2 sm:px-3">
+                  <div className="w-[74px] sm:w-[86px] flex justify-center">
                     <CircularRing
                       value={report.negativeAdherence}
                       size={86}
@@ -530,37 +515,12 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                     />
                   </div>
                   <div className="space-y-0.5 min-w-0 w-full">
-                    <p className="text-[11px] sm:text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] leading-tight truncate">
+                    <p className="text-[12px] sm:text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] leading-tight truncate">
                       {t('العادات السلبية', 'Negative Habits')}
                     </p>
                     <p className="text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
                       {report.negativeLoggedDays > 0
                         ? `${report.negativeLoggedDays}/${report.periodTotalDays} ${t('يوم', 'd')}`
-                        : '—'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-col items-center justify-center text-center gap-2.5 rounded-[22px] bg-[#F7F7F7] dark:bg-white/[0.05] py-4 px-1.5 sm:px-3">
-                  <div className="w-[68px] sm:w-[86px] flex justify-center">
-                    <CircularRing
-                      value={report.moodAverageRate}
-                      size={86}
-                      strokeWidth={7.5}
-                      color={isDark ? '#FFF653' : '#EFE014'}
-                      trackColor={
-                        isDark ? 'rgba(255, 255, 255, 0.10)' : '#E9E9EC'
-                      }
-                      label={t('المزاج', 'Mood')}
-                    />
-                  </div>
-                  <div className="space-y-0.5 min-w-0 w-full">
-                    <p className="text-[11px] sm:text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] leading-tight truncate">
-                      {t('المزاج', 'Mood')}
-                    </p>
-                    <p className="text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
-                      {report.moodCount > 0
-                        ? `${report.moodCount}/${report.periodTotalDays} ${t('يوم', 'd')}`
                         : '—'}
                     </p>
                   </div>
@@ -571,10 +531,8 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                 points={report.overviewTrend}
                 positiveAvg={report.positiveAdherence}
                 negativeAvg={report.negativeAdherence}
-                moodAvg={report.moodAverageRate}
                 positiveCount={report.positiveLoggedDays}
                 negativeCount={report.negativeLoggedDays}
-                moodCount={report.moodCount}
                 isDark={isDark}
               />
             )}
@@ -746,12 +704,27 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                                   {item.habit.title}
                                 </p>
                               </div>
-                              {habitFilter === 'all' && (
-                                <p className="text-[10.5px] font-medium text-[#86868B] dark:text-[#98989D] truncate">
-                                  {typeLabel}
-                                </p>
-                              )}
-                            </div>
+                                {habitFilter === 'all' && (
+                                  <p className="text-[10.5px] font-medium text-[#86868B] dark:text-[#98989D] truncate">
+                                    {typeLabel}
+                                  </p>
+                                )}
+                                {(() => {
+                                  const startKey =
+                                    item.habit.createdAtKey ||
+                                    (item.habit.createdAt &&
+                                    !Number.isNaN(new Date(item.habit.createdAt).getTime())
+                                      ? toLocalDateKey(new Date(item.habit.createdAt))
+                                      : '');
+                                  if (!startKey) return null;
+                                  const startLabel = formatArabicShortDate(startKey, locale);
+                                  return (
+                                    <p className="text-[10px] font-medium text-[#8E8E93] dark:text-[#98989D] tabular-nums truncate">
+                                      {t(`بدأت ${startLabel}`, `Started ${startLabel}`)}
+                                    </p>
+                                  );
+                                })()}
+                              </div>
 
                             {/* Center: Crisp Spring Ring */}
                             <CircularRing
@@ -807,123 +780,6 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
               )}
             </section>
           )}
-
-          {/* Box 3 — Mood, Energy & Stress (Rings in rings mode, Full-Width Multi-Line Chart in chart mode) */}
-          <section className="ios-glass rounded-[2rem] p-5 sm:p-7 space-y-6">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] truncate">
-                  {t('المزاج والطاقة والتوتر', 'Mood, Energy & Stress')}
-                </h2>
-                <StatsInsightTrigger
-                  open={openInsights.wellness}
-                  onToggle={() => toggleInsight('wellness')}
-                  label={t('عرض قراءة المزاج والطاقة والتوتر', 'Show wellness reading')}
-                  controlsId="stats-insight-wellness"
-                />
-              </div>
-              <span className="text-xs font-bold text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0">
-                {activePeriodLabel}
-              </span>
-            </div>
-
-            <StatsInsightPanel
-              id="stats-insight-wellness"
-              open={openInsights.wellness}
-              reading={wellnessInsight}
-              onClose={() => setOpenInsights((prev) => ({ ...prev, wellness: false }))}
-            />
-
-            {viewMode === 'rings' ? (
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
-                <div className="flex flex-col items-center justify-start text-center gap-2.5 min-w-0 rounded-[22px] bg-[#F7F7F7] dark:bg-white/[0.05] py-4 px-1.5 sm:px-3">
-                  <div className="w-[68px] sm:w-[86px] flex justify-center">
-                    <CircularRing
-                      value={report.moodAverageRate}
-                      size={86}
-                      strokeWidth={7.5}
-                      color={isDark ? '#FFF653' : '#EFE014'}
-                      trackColor={
-                        isDark ? 'rgba(255, 255, 255, 0.10)' : '#E9E9EC'
-                      }
-                      label={t('المزاج', 'Mood')}
-                    />
-                  </div>
-                  <div>
-                    <p className="text-[11.5px] sm:text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                      {t('المزاج', 'Mood')}
-                    </p>
-                    <p className="mt-0.5 text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
-                      {report.moodCount > 0
-                        ? `${report.moodCount}/${report.periodTotalDays} ${t('يوم', 'd')}`
-                        : '—'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-col items-center justify-start text-center gap-2.5 min-w-0 rounded-[22px] bg-[#F7F7F7] dark:bg-white/[0.05] py-4 px-1.5 sm:px-3">
-                  <div className="w-[68px] sm:w-[86px] flex justify-center">
-                    <CircularRing
-                      value={report.energyAverageRate}
-                      size={86}
-                      strokeWidth={7.5}
-                      color="#BCDF45"
-                      trackColor={
-                        isDark ? 'rgba(255, 255, 255, 0.10)' : '#E9E9EC'
-                      }
-                      label={t('الطاقة', 'Energy')}
-                    />
-                  </div>
-                  <div>
-                    <p className="text-[11.5px] sm:text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                      {t('الطاقة', 'Energy')}
-                    </p>
-                    <p className="mt-0.5 text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
-                      {report.energyCount > 0
-                        ? `${report.energyCount}/${report.periodTotalDays} ${t('يوم', 'd')}`
-                        : '—'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-col items-center justify-start text-center gap-2.5 min-w-0 rounded-[22px] bg-[#F7F7F7] dark:bg-white/[0.05] py-4 px-1.5 sm:px-3">
-                  <div className="w-[68px] sm:w-[86px] flex justify-center">
-                    <CircularRing
-                      value={report.stressAverageRate}
-                      size={86}
-                      strokeWidth={7.5}
-                      color="#F86C0D"
-                      trackColor={
-                        isDark ? 'rgba(255, 255, 255, 0.10)' : '#E9E9EC'
-                      }
-                      label={t('التوتر', 'Stress')}
-                    />
-                  </div>
-                  <div>
-                    <p className="text-[11.5px] sm:text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                      {t('التوتر', 'Stress')}
-                    </p>
-                    <p className="mt-0.5 text-[10.5px] text-[#86868B] dark:text-[#98989D] tabular-nums">
-                      {report.stressCount > 0
-                        ? `${report.stressCount}/${report.periodTotalDays} ${t('يوم', 'd')}`
-                        : '—'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <WellnessMultiLineChart
-                points={report.wellnessTrend}
-                moodAvg={report.moodAverageRate}
-                energyAvg={report.energyAverageRate}
-                stressAvg={report.stressAverageRate}
-                moodCount={report.moodCount}
-                energyCount={report.energyCount}
-                stressCount={report.stressCount}
-                isDark={isDark}
-              />
-            )}
-          </section>
         </motion.div>
       )}
 
@@ -1067,14 +923,20 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                   </div>
                 )}
 
-                <div className="grid gap-3 md:grid-cols-2">
-                  {group.days.map((day, dayIndex) => {
-                    const accent = DAY_TITLE_ACCENTS[dayIndex % DAY_TITLE_ACCENTS.length];
-                    return (
-                      <article
-                        key={day.dateKey}
-                        className="rounded-[22px] bg-white dark:bg-[#1C1C1E] ring-1 ring-black/[0.06] dark:ring-white/[0.09] shadow-[0_1px_8px_rgba(0,0,0,0.024)] dark:shadow-none p-4 sm:p-5 space-y-3.5"
-                      >
+                <div className="space-y-1.5">
+                  {group.days.length > 1 && (
+                    <p className="px-1 text-[11px] font-medium text-[var(--text-muted)]">
+                      {t('اسحب يمينًا أو يسارًا للتصفّح', 'Swipe left or right to browse')}
+                    </p>
+                  )}
+                  <div className="flex overflow-x-auto snap-x snap-mandatory gap-3 pb-2 -mx-1 px-1 ios-scroll-x">
+                    {group.days.map((day, dayIndex) => {
+                      const accent = DAY_TITLE_ACCENTS[dayIndex % DAY_TITLE_ACCENTS.length];
+                      return (
+                        <article
+                          key={day.dateKey}
+                          className="w-[84vw] max-w-[330px] sm:w-[320px] shrink-0 snap-start rounded-[22px] bg-white dark:bg-[#1C1C1E] ring-1 ring-black/[0.06] dark:ring-white/[0.09] shadow-[0_1px_8px_rgba(0,0,0,0.024)] dark:shadow-none p-4 sm:p-5 flex flex-col gap-3.5 max-h-[300px] overflow-y-auto"
+                        >
                         {/* Pure White Card — ONLY the Date Heading & Dot are Colored per Day */}
                         <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-black/[0.055] dark:border-white/[0.08]">
                           <div className="flex items-center gap-2 min-w-0">
@@ -1174,9 +1036,10 @@ export const StatsPage: React.FC<StatsPageProps> = ({ onWriteOnHome }) => {
                             </div>
                           )}
                         </div>
-                      </article>
-                    );
-                  })}
+                        </article>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             ))}

@@ -15,7 +15,7 @@ import {
 } from '../lib/habitSchedule';
 import type { MonthlyGoal, MonthlyGoalsSummary } from '../types/goals';
 import type { Habit, HabitEntry } from '../types/habit';
-import type { DailyMetric, EnergyLevel, JournalNote, MoodType, StressLevel } from '../types/journal';
+import type { DailyMetric, JournalNote } from '../types/journal';
 import type { LocaleCode, WeekStartDay } from '../types/user';
 
 export type StatsPeriod = 'day' | 'week' | 'month' | 'year';
@@ -28,20 +28,11 @@ export interface DailyTrendPoint {
   dueCount: number;
 }
 
-export interface WellnessTrendPoint {
-  dateKey: string;
-  label: string;
-  mood: number | null;
-  energy: number | null;
-  stress: number | null;
-}
-
 export interface OverviewTrendPoint {
   dateKey: string;
   label: string;
   positive: number | null;
   negative: number | null;
-  mood: number | null;
 }
 
 export interface HabitStatItem {
@@ -51,12 +42,6 @@ export interface HabitStatItem {
   dueDays: number;
   currentStreak: number;
   bestStreak: number;
-}
-
-export interface MoodSummaryItem {
-  mood: Exclude<MoodType, ''>;
-  label: string;
-  count: number;
 }
 
 export interface ComputedStatsReport {
@@ -75,57 +60,12 @@ export interface ComputedStatsReport {
   totalDue: number;
   dailyTrend: DailyTrendPoint[];
   overviewTrend: OverviewTrendPoint[];
-  wellnessTrend: WellnessTrendPoint[];
   habitBreakdown: HabitStatItem[];
   bestHabit: HabitStatItem | null;
   needsAttentionHabits: HabitStatItem[];
   journaledDaysCount: number;
   goalsSummary: MonthlyGoalsSummary;
-  moodCount: number;
-  energyCount: number;
-  stressCount: number;
-  moodAverageRate: number | null;
-  energyAverageRate: number | null;
-  stressAverageRate: number | null;
-  dominantMoodLabel: string | null;
-  moodBreakdown: MoodSummaryItem[];
 }
-
-export const MOOD_LABELS: Record<Exclude<MoodType, ''>, string> = {
-  optimistic: 'مشرق',
-  grateful: 'جيد',
-  calm: 'هادئ',
-  tired: 'متعب',
-  fluctuating: 'مرهق',
-};
-
-export const MOOD_LABELS_EN: Record<Exclude<MoodType, ''>, string> = {
-  optimistic: 'Bright',
-  grateful: 'Good',
-  calm: 'Calm',
-  tired: 'Tired',
-  fluctuating: 'Drained',
-};
-
-const MOOD_SCORES: Record<Exclude<MoodType, ''>, number> = {
-  optimistic: 100,
-  grateful: 85,
-  calm: 75,
-  tired: 45,
-  fluctuating: 25,
-};
-
-const ENERGY_SCORES: Record<Exclude<EnergyLevel, ''>, number> = {
-  high: 100,
-  medium: 65,
-  low: 30,
-};
-
-const STRESS_SCORES: Record<Exclude<StressLevel, ''>, number> = {
-  high: 90,
-  medium: 55,
-  low: 20,
-};
 
 function getPeriodRange(
   period: StatsPeriod,
@@ -289,25 +229,12 @@ export function computeStatsReport(params: {
       latestLoggedTrend = entry.dateKey;
     }
   }
-  const metricByDate = new Map<string, DailyMetric>();
-  for (const m of params.dailyMetrics) {
-    metricByDate.set(m.dateKey, m);
-    if (
-      (m.mood || m.energyLevel || m.stressLevel) &&
-      m.dateKey >= startDateKey &&
-      m.dateKey <= endDateKey &&
-      m.dateKey > latestLoggedTrend
-    ) {
-      latestLoggedTrend = m.dateKey;
-    }
-  }
 
   const trendStart = startDateKey;
   const trendEnd = endDateKey < latestLoggedTrend ? endDateKey : latestLoggedTrend;
 
   const dailyTrend: DailyTrendPoint[] = [];
   const overviewTrend: OverviewTrendPoint[] = [];
-  const wellnessTrend: WellnessTrendPoint[] = [];
   let positiveLoggedDays = 0;
   let negativeLoggedDays = 0;
 
@@ -339,10 +266,6 @@ export function computeStatsReport(params: {
     const dueCount = posLogged + negLogged;
     const completedUnits = posCompleted + negCompleted;
     const label = formatArabicShortDate(cursor, locale);
-    const metric = metricByDate.get(cursor);
-    const moodScore = metric?.mood ? MOOD_SCORES[metric.mood] : null;
-    const energyScore = metric?.energyLevel ? ENERGY_SCORES[metric.energyLevel] : null;
-    const stressScore = metric?.stressLevel ? STRESS_SCORES[metric.stressLevel] : null;
 
     const positiveRate = posLogged > 0 ? Math.round((posCompleted / posLogged) * 100) : null;
     const negativeRate = negLogged > 0 ? Math.round((negCompleted / negLogged) * 100) : null;
@@ -360,15 +283,6 @@ export function computeStatsReport(params: {
       label,
       positive: positiveRate,
       negative: negativeRate,
-      mood: moodScore,
-    });
-
-    wellnessTrend.push({
-      dateKey: cursor,
-      label,
-      mood: moodScore,
-      energy: energyScore,
-      stress: stressScore,
     });
 
     cursor = addDays(cursor, 1);
@@ -405,59 +319,21 @@ export function computeStatsReport(params: {
     .sort((a, b) => (a.adherenceRate ?? 0) - (b.adherenceRate ?? 0))
     .slice(0, 4);
 
-  // Journaled days & Mood/Energy/Stress averages in range
+  // Journaled days in range
   const journalDaySet = new Set<string>();
   for (const note of params.notes) {
     if (note.dateKey >= startDateKey && note.dateKey <= endDateKey) {
       journalDaySet.add(note.dateKey);
     }
   }
-  const moodCounts = new Map<Exclude<MoodType, ''>, number>();
-  let moodCount = 0;
-  let moodSum = 0;
-  let energyCount = 0;
-  let energySum = 0;
-  let stressCount = 0;
-  let stressSum = 0;
 
   for (const metric of params.dailyMetrics) {
     if (metric.dateKey >= startDateKey && metric.dateKey <= endDateKey) {
-      if (
-        metric.gratitudeItems.length > 0 ||
-        metric.moments.length > 0 ||
-        metric.mood ||
-        metric.energyLevel ||
-        metric.stressLevel
-      ) {
+      if (metric.gratitudeItems.length > 0 || metric.moments.length > 0) {
         journalDaySet.add(metric.dateKey);
-      }
-      if (metric.mood) {
-        moodCount += 1;
-        moodSum += MOOD_SCORES[metric.mood];
-        moodCounts.set(metric.mood, (moodCounts.get(metric.mood) ?? 0) + 1);
-      }
-      if (metric.energyLevel) {
-        energyCount += 1;
-        energySum += ENERGY_SCORES[metric.energyLevel];
-      }
-      if (metric.stressLevel) {
-        stressCount += 1;
-        stressSum += STRESS_SCORES[metric.stressLevel];
       }
     }
   }
-
-  const moodLabels = locale === 'en' ? MOOD_LABELS_EN : MOOD_LABELS;
-  const moodBreakdown: MoodSummaryItem[] = Array.from(moodCounts.entries())
-    .map(([mood, count]) => ({
-      mood,
-      label: moodLabels[mood],
-      count,
-    }))
-    .sort((a, b) => b.count - a.count);
-
-  const dominantMoodLabel =
-    moodCount >= 1 && moodBreakdown.length > 0 ? moodBreakdown[0].label : null;
 
   const currentMonthKey = todayKey.slice(0, 7);
   const goalsSummary =
@@ -491,19 +367,10 @@ export function computeStatsReport(params: {
     totalDue: currentAgg.due,
     dailyTrend,
     overviewTrend,
-    wellnessTrend,
     habitBreakdown,
     bestHabit,
     needsAttentionHabits,
     journaledDaysCount: journalDaySet.size,
     goalsSummary,
-    moodCount,
-    energyCount,
-    stressCount,
-    moodAverageRate: moodCount > 0 ? Math.round(moodSum / periodTotalDays) : null,
-    energyAverageRate: energyCount > 0 ? Math.round(energySum / periodTotalDays) : null,
-    stressAverageRate: stressCount > 0 ? Math.round(stressSum / periodTotalDays) : null,
-    dominantMoodLabel,
-    moodBreakdown,
   };
 }

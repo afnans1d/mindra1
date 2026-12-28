@@ -1,7 +1,6 @@
 import { PASTEL_PALETTE } from './pastelPalette';
 import type { ComputedStatsReport, HabitStatItem } from '../services/statsService';
 import type { HabitEntry } from '../types/habit';
-import type { DailyMetric } from '../types/journal';
 import type { LocaleCode } from '../types/user';
 
 export interface InsightItem {
@@ -58,7 +57,7 @@ export function buildOverviewInsight(params: {
   locale: LocaleCode;
   isDark: boolean;
 }): SectionInsightReading {
-  const { report, period, periodLabel, locale, isDark } = params;
+  const { report, period, periodLabel, locale } = params;
   const isEn = locale === 'en';
   const scopeLabel = isEn
     ? describePeriodEn(period, periodLabel)
@@ -74,10 +73,9 @@ export function buildOverviewInsight(params: {
   const title = isEn ? 'Overview Reading' : 'قراءة ملخص الأداء';
 
   const hasHabitsData = report.overallAdherence !== null && report.totalDue > 0;
-  const hasMoodData = report.moodAverageRate !== null && report.moodCount > 0;
   const hasGoalsData = report.goalsSummary.total > 0;
 
-  if (!hasHabitsData && !hasMoodData && !hasGoalsData) {
+  if (!hasHabitsData && !hasGoalsData) {
     return {
       title,
       headline: isEn
@@ -151,10 +149,6 @@ export function buildOverviewInsight(params: {
         });
       }
     }
-  } else if (hasMoodData && report.moodAverageRate !== null) {
-    headline = isEn
-      ? `No habits logged in ${scopeLabel} yet, while mood was tracked on ${report.moodCount}/${report.periodTotalDays} days (${report.moodAverageRate}% period avg).`
-      : `لم تُسجّل عادات في ${scopeLabel} بعد، وتم تسجيل المزاج خلال ${report.moodCount}/${report.periodTotalDays} يومًا بمتوسط ${report.moodAverageRate}% من الفترة.`;
   } else {
     headline = isEn
       ? `You have ${report.goalsSummary.total} goals tracked for ${scopeLabel}.`
@@ -209,38 +203,6 @@ export function buildOverviewInsight(params: {
     });
   }
 
-  // Mood vs adherence connection
-  if (hasHabitsData && hasMoodData && report.overallAdherence !== null && report.moodAverageRate !== null) {
-    const mood = report.moodAverageRate;
-    const adh = report.overallAdherence;
-    const moodDot = isDark ? '#FFF653' : '#DFCE00';
-    if (mood < 55 && adh < 60) {
-      items.push({
-        id: 'mood-adh-low',
-        accentHex: moodDot,
-        text: isEn
-          ? `Lower mood (${mood}%) may have weighed on consistency. On low days, logging "Half done" keeps momentum alive without burnout.`
-          : `تراجع المزاج (${mood}%) قد يكون أثّر على الالتزام؛ في الأيام المتعبة يكفي تسجيل «أتممت النصف» للحفاظ على الاستمرارية دون إرهاق.`,
-      });
-    } else if (mood < 55 && adh >= 65) {
-      items.push({
-        id: 'mood-low-adh-high',
-        accentHex: moodDot,
-        text: isEn
-          ? `Despite lower mood (${mood}%), you kept steady discipline (${adh}%). Make sure to schedule rest days when needed.`
-          : `رغم انخفاض المزاج (${mood}%) حافظت على التزام جيد (${adh}%)؛ لا تتردد في أخذ «يوم راحة» عند الحاجة.`,
-      });
-    } else if (mood >= 75 && adh >= 75) {
-      items.push({
-        id: 'mood-adh-high',
-        accentHex: moodDot,
-        text: isEn
-          ? `Your steady mood (${mood}%) aligns closely with your strong habit consistency.`
-          : `استقرار مزاجك (${mood}%) ينسجم بشكل واضح مع ارتفاع التزامك خلال هذه الفترة.`,
-      });
-    }
-  }
-
   // Monthly / Yearly goals summary
   if (hasGoalsData) {
     const { completed, total, percentage } = report.goalsSummary;
@@ -253,11 +215,7 @@ export function buildOverviewInsight(params: {
     });
   }
 
-  const maxLoggedDays = Math.max(
-    report.positiveLoggedDays,
-    report.negativeLoggedDays,
-    report.moodCount
-  );
+  const maxLoggedDays = Math.max(report.positiveLoggedDays, report.negativeLoggedDays);
   const footnote =
     maxLoggedDays > 0 && maxLoggedDays < 4
       ? isEn
@@ -478,269 +436,3 @@ export function buildHabitsInsight(params: {
   return { title, headline, items: lines };
 }
 
-/**
- * 3. Mood, Energy & Stress Section Reading (المزاج والطاقة والتوتر)
- */
-export function buildWellnessInsight(params: {
-  report: ComputedStatsReport;
-  dailyMetrics: DailyMetric[];
-  period: 'month' | 'year';
-  periodLabel: string;
-  locale: LocaleCode;
-  isDark: boolean;
-}): SectionInsightReading {
-  const { report, dailyMetrics, period, periodLabel, locale, isDark } = params;
-  const isEn = locale === 'en';
-  const scopeLabel = isEn
-    ? describePeriodEn(period, periodLabel)
-    : describePeriodAr(period, periodLabel);
-  const title = isEn ? 'Wellness Reading' : 'قراءة المزاج والطاقة والتوتر';
-
-  const hasMood = report.moodAverageRate !== null && report.moodCount > 0;
-  const hasEnergy = report.energyAverageRate !== null && report.energyCount > 0;
-  const hasStress = report.stressAverageRate !== null && report.stressCount > 0;
-
-  if (!hasMood && !hasEnergy && !hasStress) {
-    return {
-      title,
-      headline: isEn
-        ? `No mood, energy, or stress check-ins logged for ${scopeLabel} yet.`
-        : `لم تُسجّل بيانات للمزاج أو الطاقة أو التوتر في ${scopeLabel} بعد.`,
-      items: [
-        {
-          id: 'empty-wellness',
-          text: isEn
-            ? 'Record your daily check-in from the home page; this panel summarizes the full period automatically.'
-            : 'سجّل حالتك اليومية من الصفحة الرئيسية، وستظهر هنا قراءة مجمّعة لوضعك طوال الشهر.',
-        },
-      ],
-      isEmpty: true,
-    };
-  }
-
-  // Filter raw metrics inside [startDateKey, endDateKey] for high-stress day counts & trends
-  const scopedMetrics = dailyMetrics
-    .filter((m) => m.dateKey >= report.startDateKey && m.dateKey <= report.endDateKey)
-    .sort((a, b) => (a.dateKey < b.dateKey ? -1 : 1));
-
-  const highStressDays = scopedMetrics.filter((m) => m.stressLevel === 'high').length;
-  const lowEnergyDays = scopedMetrics.filter((m) => m.energyLevel === 'low').length;
-
-  // Build crisp executive summary headline for the month/year
-  const headlinePartsAr: string[] = [];
-  const headlinePartsEn: string[] = [];
-
-  if (hasStress && report.stressAverageRate !== null) {
-    if (report.stressAverageRate >= 65) {
-      headlinePartsAr.push('التوتر كان مرتفعًا قليلًا');
-      headlinePartsEn.push('stress ran a bit high');
-    } else if (report.stressAverageRate >= 40) {
-      headlinePartsAr.push('التوتر كان متوسطًا');
-      headlinePartsEn.push('stress stayed moderate');
-    } else {
-      headlinePartsAr.push('التوتر كان هادئًا ومنخفضًا');
-      headlinePartsEn.push('stress stayed low and calm');
-    }
-  }
-  if (hasEnergy && report.energyAverageRate !== null) {
-    if (report.energyAverageRate >= 75) {
-      headlinePartsAr.push('الطاقة كانت عالية');
-      headlinePartsEn.push('energy was high');
-    } else if (report.energyAverageRate >= 45) {
-      headlinePartsAr.push('الطاقة كانت متوسطة');
-      headlinePartsEn.push('energy was steady');
-    } else {
-      headlinePartsAr.push('الطاقة كانت منخفضة');
-      headlinePartsEn.push('energy felt low');
-    }
-  }
-  if (hasMood && report.moodAverageRate !== null) {
-    if (report.moodAverageRate >= 78) {
-      headlinePartsAr.push('المزاج كان مرتفعًا ومستقرًا');
-      headlinePartsEn.push('mood was bright');
-    } else if (report.moodAverageRate >= 58) {
-      headlinePartsAr.push('المزاج كان جيدًا ومتوازنًا');
-      headlinePartsEn.push('mood was balanced');
-    } else {
-      headlinePartsAr.push('المزاج مال للتعب');
-      headlinePartsEn.push('mood leaned tired');
-    }
-  }
-
-  const headline = isEn
-    ? `Overall in ${scopeLabel}: ${headlinePartsEn.join(', ')}.`
-    : `خلاصة ${scopeLabel}: ${headlinePartsAr.join('، و')}.`;
-
-  const items: InsightItem[] = [];
-
-  // Mood detail line
-  if (hasMood && report.moodAverageRate !== null) {
-    const rate = report.moodAverageRate;
-    const domAr = report.dominantMoodLabel ? ` (والأكثر تكرارًا «${report.dominantMoodLabel}»)` : '';
-    const domEn = report.dominantMoodLabel ? ` (most often "${report.dominantMoodLabel}")` : '';
-    const moodDot = isDark ? '#FFF653' : '#DFCE00';
-    const ratioLabel = `${report.moodCount}/${report.periodTotalDays}`;
-
-    if (rate >= 80) {
-      items.push({
-        id: 'w-mood',
-        accentHex: moodDot,
-        text: isEn
-          ? `Mood: bright and steady at ${rate}% across the period (${ratioLabel} days logged)${domEn}.`
-          : `المزاج: مرتفع ومستقر بمتوسط ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${domAr}.`,
-      });
-    } else if (rate >= 58) {
-      items.push({
-        id: 'w-mood',
-        accentHex: moodDot,
-        text: isEn
-          ? `Mood: good and balanced at ${rate}% across the period (${ratioLabel} days logged)${domEn}.`
-          : `المزاج: جيد ومتوازن بمتوسط ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${domAr}.`,
-      });
-    } else if (rate >= 40) {
-      items.push({
-        id: 'w-mood',
-        accentHex: moodDot,
-        text: isEn
-          ? `Mood: ${rate}% across the period (${ratioLabel} days logged)${domEn}. Keep lighter expectations on tiring days.`
-          : `المزاج: ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${domAr}؛ خفّف الضغط على نفسك في الأيام المرهقة.`,
-      });
-    } else {
-      items.push({
-        id: 'w-mood',
-        accentHex: moodDot,
-        text: isEn
-          ? `Mood: ${rate}% across the period (${ratioLabel} days logged)${domEn}.`
-          : `المزاج: ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${domAr}.`,
-      });
-    }
-  }
-
-  // Energy detail line
-  if (hasEnergy && report.energyAverageRate !== null) {
-    const rate = report.energyAverageRate;
-    const lowNoteAr = lowEnergyDays >= 2 ? ` (${formatArDays(lowEnergyDays)} بطاقة منخفضة)` : '';
-    const lowNoteEn = lowEnergyDays >= 2 ? ` (${formatEnDays(lowEnergyDays)} with low energy)` : '';
-    const ratioLabel = `${report.energyCount}/${report.periodTotalDays}`;
-    if (rate >= 75) {
-      items.push({
-        id: 'w-energy',
-        accentHex: '#BCDF45',
-        text: isEn
-          ? `Energy: high at ${rate}% across the period (${ratioLabel} days logged) — good capacity for demanding habits.`
-          : `الطاقة: عالية بمتوسط ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)، مما يدعم إنجاز المهام والعادات الأهم.`,
-      });
-    } else if (rate >= 45) {
-      items.push({
-        id: 'w-energy',
-        accentHex: '#BCDF45',
-        text: isEn
-          ? `Energy: moderate at ${rate}% across the period (${ratioLabel} days logged)${lowNoteEn}. Schedule key habits during your peak hours.`
-          : `الطاقة: متوسطة بمتوسط ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${lowNoteAr}؛ ضع عاداتك الأساسية في أوقات نشاطك.`,
-      });
-    } else {
-      items.push({
-        id: 'w-energy',
-        accentHex: '#BCDF45',
-        text: isEn
-          ? `Energy: ${rate}% across the period (${ratioLabel} days logged)${lowNoteEn}.`
-          : `الطاقة: ${rate}% خلال الفترة (${ratioLabel} يومًا مسجّلًا)${lowNoteAr}.`,
-      });
-    }
-  }
-
-  // Stress detail line
-  if (hasStress && report.stressAverageRate !== null) {
-    const rate = report.stressAverageRate;
-    const highNoteAr = highStressDays >= 2 ? ` (منها ${formatArDays(highStressDays)} بتوتر عالٍ)` : '';
-    const highNoteEn =
-      highStressDays >= 2 ? ` (including ${formatEnDays(highStressDays)} of high stress)` : '';
-    const ratioLabel = `${report.stressCount}/${report.periodTotalDays}`;
-
-    if (rate >= 65) {
-      items.push({
-        id: 'w-stress',
-        accentHex: '#F86C0D',
-        text: isEn
-          ? `Stress: elevated at ${rate}% in ${scopeLabel} (${ratioLabel} days logged)${highNoteEn}. Trim non-essential tasks where possible.`
-          : `التوتر: مرتفع نسبيًا في ${scopeLabel} بمتوسط ${rate}% (${ratioLabel} يومًا مسجّلًا)${highNoteAr}؛ حاول تقليل الالتزامات غير الضرورية.`,
-      });
-    } else if (rate >= 40) {
-      items.push({
-        id: 'w-stress',
-        accentHex: '#F86C0D',
-        text: isEn
-          ? `Stress: moderate at ${rate}% in ${scopeLabel} (${ratioLabel} days logged)${highNoteEn}.`
-          : `التوتر: متوسط في ${scopeLabel} بمتوسط ${rate}% (${ratioLabel} يومًا مسجّلًا)${highNoteAr}.`,
-      });
-    } else {
-      items.push({
-        id: 'w-stress',
-        accentHex: '#F86C0D',
-        text: isEn
-          ? `Stress: ${rate}% in ${scopeLabel} (${ratioLabel} days logged)${highNoteEn}.`
-          : `التوتر: ${rate}% في ${scopeLabel} (${ratioLabel} يومًا مسجّلًا)${highNoteAr}.`,
-      });
-    }
-  }
-
-  // Smart trend direction across the period when >= 4 stress days logged
-  const loggedStressPoints = report.wellnessTrend.filter((p) => p.stress !== null);
-  if (loggedStressPoints.length >= 4) {
-    const mid = Math.floor(loggedStressPoints.length / 2);
-    const firstHalf =
-      loggedStressPoints.slice(0, mid).reduce((s, p) => s + (p.stress ?? 0), 0) / mid;
-    const secondHalf =
-      loggedStressPoints.slice(mid).reduce((s, p) => s + (p.stress ?? 0), 0) /
-      (loggedStressPoints.length - mid);
-    const diff = Math.round(secondHalf - firstHalf);
-    if (diff >= 15) {
-      items.push({
-        id: 'w-trend-up',
-        accentHex: '#FA757A',
-        text: isEn
-          ? 'Recent shift: stress climbed in the second half of logged days — consider slowing your pace.'
-          : 'اتجاه الفترة: ارتفع التوتر قليلًا في النصف الثاني من الأيام المسجّلة؛ انتبه لتخفيف وتيرتك.',
-      });
-    } else if (diff <= -15) {
-      items.push({
-        id: 'w-trend-down',
-        accentHex: '#76DDFF',
-        text: isEn
-          ? 'Recent shift: stress eased off noticeably in the second half of logged days.'
-          : 'اتجاه الفترة: انخفض التوتر بشكل ملحوظ في النصف الثاني من الأيام المسجّلة مقارنة ببدايتها.',
-      });
-    }
-  }
-
-  // Cross-metric takeaway footnote
-  let footnote: string | undefined;
-  if (
-    hasStress &&
-    hasEnergy &&
-    (report.stressAverageRate ?? 0) >= 65 &&
-    (report.energyAverageRate ?? 100) < 50
-  ) {
-    footnote = isEn
-      ? 'Pattern: high stress paired with low energy often signals accumulated fatigue — use rest days proactively.'
-      : 'ملاحظة: ارتفاع التوتر مع انخفاض الطاقة يشير غالبًا لإرهاق متراكم؛ خصّص أيام راحة وخفّف الجدول.';
-  } else if (
-    hasStress &&
-    hasMood &&
-    (report.stressAverageRate ?? 100) < 40 &&
-    (report.moodAverageRate ?? 0) >= 75
-  ) {
-    footnote = isEn
-      ? 'Pattern: calm stress and steady mood reinforce each other — note what helped you keep this balance.'
-      : 'ملاحظة: هدوء التوتر واستقرار المزاج يدعمان بعضهما جيدًا؛ حافظ على العادات التي ساعدتك على هذا التوازن.';
-  } else {
-    const maxCount = Math.max(report.moodCount, report.energyCount, report.stressCount);
-    if (maxCount < 4) {
-      footnote = isEn
-        ? 'Early reading — based on the days logged so far in this period.'
-        : 'قراءة أولية مبنية على الأيام المسجّلة حتى الآن وتزداد دقتها مع الاستمرار.';
-    }
-  }
-
-  return { title, headline, items, footnote };
-}

@@ -392,8 +392,8 @@ describe('monthly goals & UID isolation / sync queue', () => {
   });
 });
 
-describe('statsService 4-state, energy/stress, and year period', () => {
-  it('computes mood, energy, and stress averages and supports year period', async () => {
+describe('statsService 4-state and year period', () => {
+  it('computes full-period adherence and supports year and month periods', async () => {
     const { computeStatsReport } = await import('../../services/statsService');
     const habit = makeHabit({ createdAtKey: '2026-11-01' });
     const entries: HabitEntry[] = [
@@ -434,13 +434,6 @@ describe('statsService 4-state, energy/stress, and year period', () => {
 
     expect(report.period).toBe('year');
     expect(report.periodTotalDays).toBe(365);
-    expect(report.moodCount).toBe(2);
-    expect(report.energyCount).toBe(2);
-    expect(report.stressCount).toBe(2);
-    // Full year period (365 days in 2026): mood 175/365=0%, energy 130/365=0%, stress 110/365=0%
-    expect(report.moodAverageRate).toBe(0);
-    expect(report.energyAverageRate).toBe(0);
-    expect(report.stressAverageRate).toBe(0);
     // Full year period (365 scheduled days in 2026): 1.5 completed / 365 due = 0%
     expect(report.totalDue).toBe(365);
     expect(report.positiveLoggedDays).toBe(2);
@@ -449,60 +442,37 @@ describe('statsService 4-state, energy/stress, and year period', () => {
     expect(report.positiveAdherence).toBe(0);
     expect(report.negativeAdherence).toBeNull();
     const loggedOverview = report.overviewTrend.filter(
-      (p) => p.positive !== null || p.negative !== null || p.mood !== null
+      (p) => p.positive !== null || p.negative !== null
     );
     const unloggedDay = report.overviewTrend.find((p) => p.dateKey === '2026-11-28');
     expect(unloggedDay).toMatchObject({
       dateKey: '2026-11-28',
       positive: null,
       negative: null,
-      mood: null,
     });
     expect(loggedOverview).toHaveLength(2);
     expect(loggedOverview[0]).toMatchObject({
       dateKey: '2026-11-29',
       positive: 100,
       negative: null,
-      mood: 100,
     });
     expect(loggedOverview[1]).toMatchObject({
       dateKey: '2026-11-30',
       positive: 50,
       negative: null,
-      mood: 75,
     });
-    expect(
-      report.wellnessTrend.filter(
-        (p) => p.mood !== null || p.energy !== null || p.stress !== null
-      )
-    ).toHaveLength(2);
 
-    // Monthly wellness check: 1 logged day in December (31 days) must NOT show 100% / 55%
     const monthlyReport = computeStatsReport({
       period: 'month',
       habits: [habit],
       entries: [],
       notes: [],
-      dailyMetrics: [
-        {
-          id: '2026-12-01',
-          userId: 'u1',
-          dateKey: '2026-12-01',
-          mood: 'optimistic', // 100 -> 100/31 = 3%
-          energyLevel: 'high', // 100 -> 100/31 = 3%
-          stressLevel: 'medium', // 55 -> 55/31 = 2%
-          gratitudeItems: [],
-          moments: [],
-        },
-      ],
+      dailyMetrics: [],
       monthlyGoals: [],
       weekStartsOn: 6,
       todayKey: '2026-12-01',
     });
     expect(monthlyReport.periodTotalDays).toBe(31);
-    expect(monthlyReport.moodAverageRate).toBe(3);
-    expect(monthlyReport.energyAverageRate).toBe(3);
-    expect(monthlyReport.stressAverageRate).toBe(2);
   });
 });
 
